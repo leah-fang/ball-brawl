@@ -17,6 +17,9 @@
         </div>
         <div class="hud-tag hud-tag-right">
           <span class="hud-label">帧率 {{ fps }}</span>
+          <button class="sound-toggle" @click="toggleSound" :title="soundEnabled ? '关闭音效' : '开启音效'">
+            {{ soundEnabled ? '🔊' : '🔇' }}
+          </button>
         </div>
       </div>
       
@@ -49,13 +52,79 @@
 import Matter from 'matter-js'
 import { STANDARD_ENEMIES } from '../utils/standardEnemies.js'
 
+// 常量定义
+const DEFAULT_BALL_RADIUS = 28        // 默认球半径
+const DEFAULT_PLAYER_HP = 100         // 默认玩家血量
+const DEFAULT_PLAYER_ATTACK = 10      // 默认玩家攻击力
+const MAX_ENERGY = 100                // 最大能量值
+
+const DUEL_WARMUP_DURATION = 2        // 决斗开局热身（秒）
+const DUEL_HP_BOOST_MULTIPLIER = 3    // 决斗血量加成倍数
+const DUEL_DEATH_COUNTDOWN = 0.9      // 决斗濒死倒计时（秒）
+const DUEL_POISON_RING_DELAY = 12     // 毒圈启动延迟（秒）
+const DUEL_POISON_RING_SHRINK_SPEED = 12  // 毒圈缩小速度（px/秒）
+const DUEL_POISON_RING_DAMAGE = 3     // 毒圈圈外每秒伤害
+const DUEL_POISON_RING_TARGET_RADIUS = 70  // 毒圈最终目标半径
+const DUEL_PICKUP_SPAWN_INTERVAL = 6  // 回血点生成间隔（秒）
+const DUEL_PICKUP_MAX_COUNT = 3       // 场地最多回血点数量
+const DUEL_PICKUP_HEAL_AMOUNT = 15    // 回血点恢复血量
+const DUEL_PICKUP_LIFETIME = 8        // 回血点存在时长（秒）
+const DUEL_PICKUP_RADIUS = 12         // 回血点半径
+const DUEL_BOUNDARY_MARGIN = 60       // 决斗边界回中阈值（px）
+const DUEL_LAST_STAND_ATK_THRESHOLD = 0.3  // 绝地反击血量阈值（30%）
+const DUEL_LAST_STAND_ATK_MULTIPLIER = 1.4  // 绝地反击攻击力倍数
+const DUEL_SLOW_MOTION_THRESHOLD = 0.25     // 慢动作血量阈值（25%）
+const DUEL_SLOW_MOTION_TIMESCALE = 0.5      // 慢动作时间缩放
+const DUEL_SHAKE_ON_DYING = 8         // 濒死震屏强度
+const DUEL_SHAKE_ON_DEATH = 12        // 死亡震屏强度
+const DUEL_SHAKE_ON_LAST_STAND = 6    // 绝地反击震屏强度
+const DUEL_SHAKE_DECAY = 0.85         // 震屏衰减系数
+const DUEL_SHAKE_THRESHOLD = 0.3      // 震屏停止阈值
+const DUEL_OBSTACLE_SAFE_RADIUS = 80  // 障碍物中心安全半径
+const DUEL_OBSTACLE_MARGIN = 60       // 障碍物生成边距
+
+const ENEMY_DEFAULT_HP = 80           // 默认敌人血量
+const ENEMY_DEFAULT_RADIUS = 26       // 默认敌人半径
+const ENEMY_BASE_SPEED = 2.8          // 敌人基础追击速度
+const ENEMY_CLOSE_COMBAT_RANGE = 60   // 敌人近战环绕距离
+const ENEMY_DASH_COOLDOWN = 4         // 冲撞冷却时间（秒）
+const ENEMY_DASH_SPEED = 5.5          // 冲撞速度倍率
+const ENEMY_DASH_DURATION = 0.35      // 冲撞持续时间（秒）
+const KILL_ENERGY_GAIN = 20           // 击杀敌人获得能量
+
+const BULLET_LIFETIME = 5000          // 子弹生命周期（毫秒）
+const BULLET_RADIUS = 14              // 子弹半径
+const CLONE_DEFAULT_RADIUS = 20       // 召唤物默认半径
+
+const MAX_BALL_RADIUS = 40            // 成长体最大半径上限
+const FOLLOWER_CHASE_SPEED = 3.5      // 护卫追击速度
+const FOLLOWER_RETREAT_SPEED = 1.5    // 护卫撤退速度
+const GROWING_BODY_MAX_RADIUS = 28    // 成长体半径上限
+
+const TARGET_FPS = 60                 // 目标帧率
+const DT = 1 / TARGET_FPS            // 每帧时间步长
+
+const RESIZE_DEBOUNCE = 200           // 窗口缩放防抖（毫秒）
+const ARENA_REBUILD_DEBOUNCE = 300    // 场地重建防抖（毫秒）
+
+// 战斗系统常量
+const MIN_DAMAGE = 1                    // 单次最低伤害
+const MAX_DAMAGE_PERCENT = 0.35         // 单次伤害上限为最大HP的35%
+const CRIT_MULTIPLIER = 1.8             // 暴击倍率
+const CONTROL_PRIORITY = ['stun', 'fear', 'freeze'] // 控制优先级
+const SUMMON_MAX_ACTIVE = 5             // 场上召唤物上限
+const ENERGY_DECAY_DELAY = 5            // 能量开始衰减的延迟(秒)
+const ENERGY_DECAY_RATE = 3             // 能量衰减速度(点/秒)
+const ENERGY_OVERFLOW_SPEED_BUFF = 0.15 // 能量溢出时短暂加速
+const ENERGY_OVERFLOW_DURATION = 2      // 溢出Buff持续时间(秒)
+
 export default {
   name: 'PhysicsArena',
   props: {
     speedX: { type: Number, default: 3 },
     speedY: { type: Number, default: -2 },
-    attack: { type: Number, default: 10 },
-    hp: { type: Number, default: 100 },
+    attack: { type: Number, default: DEFAULT_PLAYER_ATTACK },
+    hp: { type: Number, default: DEFAULT_PLAYER_HP },
     bounceAngle: { type: Number, default: 0 },
     bounceSpeed: { type: Number, default: 0.8 },
     
@@ -125,14 +194,23 @@ export default {
       duelP2Name: '玩家2',
       player2Ball: null,
       _duelTimers: [],
+      _savedArenaConfig: null,  // ⭐ 决斗开始前保存的普通模式配置，结束时恢复
       // 毒圈机制
       poisonRing: null,  // { centerX, centerY, radius, targetRadius, shrinkSpeed, damage, startTime }
       duelPickups: [],
       // ⭐ 决斗悬念系统
       duelClutch: false,         // 决战时刻（任一方血量<25%）
       duelShake: 0,              // 屏幕震动剩余强度
-      duelShakeDecay: 0.85,      // 震动衰减系数
-      duelWarmup: 0              // 开局热身倒计时（秒），期间 AI 不冲撞
+      duelShakeDecay: DUEL_SHAKE_DECAY,      // 震动衰减系数
+      duelWarmup: 0,              // 开局热身倒计时（秒），期间 AI 不冲撞
+      summonDeathEffects: [],
+      // ⭐ 战斗特效
+      damageTexts: [],           // 伤害飘字
+      killExplosions: [],        // 击杀爆炸特效
+      screenFlash: 0,            // 屏幕闪光强度（击杀/暴击时）
+      particles: [],             // ⭐ 粒子系统
+      audioCtx: null,            // ⭐ Web Audio 上下文
+      soundEnabled: true         // 音效开关
     }
   },
   computed: {
@@ -144,6 +222,14 @@ export default {
     this.$nextTick(() => {
       this.initPhysics()
       this.setupResizeObserver()
+      // ⭐ 首次用户交互时初始化音频（浏览器策略要求）
+      const initOnInteraction = () => {
+        this.initAudio()
+        window.removeEventListener('click', initOnInteraction)
+        window.removeEventListener('touchstart', initOnInteraction)
+      }
+      window.addEventListener('click', initOnInteraction)
+      window.addEventListener('touchstart', initOnInteraction)
     })
   },
   beforeUnmount() {
@@ -169,12 +255,243 @@ export default {
       this.$emit('log', msg)
     },
 
+    // ⭐ 粒子系统：添加一组粒子
+    spawnParticles(x, y, opts = {}) {
+      const count = opts.count || 8
+      const color = opts.color || '#fff'
+      const speed = opts.speed || 2
+      const life = opts.life || 0.5
+      const size = opts.size || 3
+      const spread = opts.spread || Math.PI * 2
+      const baseAngle = opts.baseAngle || 0
+      for (let i = 0; i < count; i++) {
+        const angle = baseAngle + (Math.random() - 0.5) * spread
+        const sp = speed * (0.5 + Math.random() * 0.5)
+        this.particles.push({
+          x, y,
+          vx: Math.cos(angle) * sp,
+          vy: Math.sin(angle) * sp,
+          life: life * (0.7 + Math.random() * 0.6),
+          maxLife: life,
+          color,
+          size: size * (0.7 + Math.random() * 0.6)
+        })
+      }
+    },
+
+    // ⭐ 更新粒子
+    updateParticles(dt) {
+      for (let i = this.particles.length - 1; i >= 0; i--) {
+        const p = this.particles[i]
+        p.x += p.vx
+        p.y += p.vy
+        p.vx *= 0.94
+        p.vy *= 0.94
+        p.life -= dt
+        if (p.life <= 0) {
+          this.particles.splice(i, 1)
+        }
+      }
+    },
+
+    // ⭐ 渲染粒子
+    drawParticles(ctx) {
+      for (const p of this.particles) {
+        const alpha = Math.max(0, p.life / p.maxLife)
+        ctx.globalAlpha = alpha
+        ctx.fillStyle = p.color
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      ctx.globalAlpha = 1
+    },
+
+    // ⭐ 音效系统：初始化 Web Audio
+    initAudio() {
+      if (this.audioCtx) return
+      try {
+        this.audioCtx = new (window.AudioContext || window.webkitAudioContext)()
+      } catch (e) {
+        this.soundEnabled = false
+      }
+    },
+
+    // ⭐ 切换音效
+    toggleSound() {
+      this.soundEnabled = !this.soundEnabled
+      if (this.soundEnabled) this.initAudio()
+    },
+
+    // ⭐ 播放音效（程序生成，无需音频文件）
+    playSound(type) {
+      if (!this.soundEnabled || !this.audioCtx) return
+      const ctx = this.audioCtx
+      if (ctx.state === 'suspended') ctx.resume()
+      const now = ctx.currentTime
+
+      switch (type) {
+        case 'hit': {
+          // 受击：短促低频"咚"
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.type = 'sine'
+          osc.frequency.setValueAtTime(180, now)
+          osc.frequency.exponentialRampToValueAtTime(80, now + 0.08)
+          gain.gain.setValueAtTime(0.3, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1)
+          osc.connect(gain).connect(ctx.destination)
+          osc.start(now)
+          osc.stop(now + 0.12)
+          break
+        }
+        case 'crit': {
+          // 暴击：金属感"叮"
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.type = 'triangle'
+          osc.frequency.setValueAtTime(800, now)
+          osc.frequency.exponentialRampToValueAtTime(200, now + 0.15)
+          gain.gain.setValueAtTime(0.35, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2)
+          osc.connect(gain).connect(ctx.destination)
+          osc.start(now)
+          osc.stop(now + 0.22)
+          // 加一层高频
+          const osc2 = ctx.createOscillator()
+          const gain2 = ctx.createGain()
+          osc2.type = 'sine'
+          osc2.frequency.setValueAtTime(1200, now)
+          gain2.gain.setValueAtTime(0.15, now)
+          gain2.gain.exponentialRampToValueAtTime(0.01, now + 0.1)
+          osc2.connect(gain2).connect(ctx.destination)
+          osc2.start(now)
+          osc2.stop(now + 0.12)
+          break
+        }
+        case 'kill': {
+          // 击杀：低沉爆炸
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.type = 'sawtooth'
+          osc.frequency.setValueAtTime(120, now)
+          osc.frequency.exponentialRampToValueAtTime(30, now + 0.3)
+          gain.gain.setValueAtTime(0.4, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.35)
+          osc.connect(gain).connect(ctx.destination)
+          osc.start(now)
+          osc.stop(now + 0.4)
+          // 噪声层
+          const bufferSize = ctx.sampleRate * 0.2
+          const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate)
+          const data = buffer.getChannelData(0)
+          for (let i = 0; i < bufferSize; i++) {
+            data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize)
+          }
+          const noise = ctx.createBufferSource()
+          noise.buffer = buffer
+          const noiseGain = ctx.createGain()
+          noiseGain.gain.setValueAtTime(0.3, now)
+          noiseGain.gain.exponentialRampToValueAtTime(0.01, now + 0.2)
+          noise.connect(noiseGain).connect(ctx.destination)
+          noise.start(now)
+          break
+        }
+        case 'dash': {
+          // 冲撞：呼啸声
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.type = 'sawtooth'
+          osc.frequency.setValueAtTime(400, now)
+          osc.frequency.exponentialRampToValueAtTime(100, now + 0.2)
+          gain.gain.setValueAtTime(0.15, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25)
+          osc.connect(gain).connect(ctx.destination)
+          osc.start(now)
+          osc.stop(now + 0.26)
+          break
+        }
+        case 'pickup': {
+          // 拾取：清脆"叮"
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.type = 'sine'
+          osc.frequency.setValueAtTime(1000, now)
+          osc.frequency.exponentialRampToValueAtTime(1500, now + 0.08)
+          gain.gain.setValueAtTime(0.2, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15)
+          osc.connect(gain).connect(ctx.destination)
+          osc.start(now)
+          osc.stop(now + 0.16)
+          break
+        }
+        case 'bullet': {
+          // 子弹发射：短促"嗖"
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.type = 'square'
+          osc.frequency.setValueAtTime(600, now)
+          osc.frequency.exponentialRampToValueAtTime(200, now + 0.06)
+          gain.gain.setValueAtTime(0.08, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.08)
+          osc.connect(gain).connect(ctx.destination)
+          osc.start(now)
+          osc.stop(now + 0.09)
+          break
+        }
+        case 'heal': {
+          // 治疗：柔和上升音
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.type = 'sine'
+          osc.frequency.setValueAtTime(400, now)
+          osc.frequency.exponentialRampToValueAtTime(800, now + 0.15)
+          gain.gain.setValueAtTime(0.15, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2)
+          osc.connect(gain).connect(ctx.destination)
+          osc.start(now)
+          osc.stop(now + 0.22)
+          break
+        }
+        case 'victory': {
+          // 胜利：上升三音
+          const notes = [523, 659, 784]
+          notes.forEach((freq, i) => {
+            const osc = ctx.createOscillator()
+            const gain = ctx.createGain()
+            osc.type = 'square'
+            osc.frequency.setValueAtTime(freq, now + i * 0.12)
+            gain.gain.setValueAtTime(0.15, now + i * 0.12)
+            gain.gain.exponentialRampToValueAtTime(0.01, now + i * 0.12 + 0.2)
+            osc.connect(gain).connect(ctx.destination)
+            osc.start(now + i * 0.12)
+            osc.stop(now + i * 0.12 + 0.22)
+          })
+          break
+        }
+        case 'defeat': {
+          // 失败：下降音
+          const osc = ctx.createOscillator()
+          const gain = ctx.createGain()
+          osc.type = 'sawtooth'
+          osc.frequency.setValueAtTime(400, now)
+          osc.frequency.exponentialRampToValueAtTime(80, now + 0.5)
+          gain.gain.setValueAtTime(0.2, now)
+          gain.gain.exponentialRampToValueAtTime(0.01, now + 0.6)
+          osc.connect(gain).connect(ctx.destination)
+          osc.start(now)
+          osc.stop(now + 0.6)
+          break
+        }
+      }
+    },
+
     // ⭐ 被动能量获取：战斗中自然积累能量（不重复打日志，仅在能量变化时静默累积）
     addPassiveEnergy(amount, reason) {
       if (!this.playerBall || this.playerBall.gameData.isDead) return
       const data = this.playerBall.gameData
       const before = data.energy || 0
-      const max = data.maxEnergy || 100
+      const max = data.maxEnergy || MAX_ENERGY
       if (before >= max) return
       data.energy = Math.min(before + amount, max)
       // 仅在日志级别较高时输出，避免日志爆炸（击杀才打详细日志）
@@ -230,7 +547,7 @@ export default {
           this.spawnObstacles(cfg.obstacleCount, cfg.obstacleShape, w, h)
         }
 
-        this.playerBall = this.createBall(w/2, h/2, 28, '#FF6B6B', true)
+        this.playerBall = this.createBall(w/2, h/2, DEFAULT_BALL_RADIUS, '#FF6B6B', true)
         this.lastPlayerPos = { x: this.playerBall.position.x, y: this.playerBall.position.y }
 
         Matter.Events.on(this.engine, 'collisionStart', (event) => {
@@ -291,7 +608,7 @@ export default {
       const rest = cfg.restitution != null ? cfg.restitution : 0.6
 
       // ⭐ 不再使用 Matter.Render，无需设置 render 属性
-      const ball = Matter.Bodies.circle(x, y, radius || 28, {
+      const ball = Matter.Bodies.circle(x, y, radius || DEFAULT_BALL_RADIUS, {
         restitution: rest,
         friction: 0.02,
         frictionAir: airFric,
@@ -302,8 +619,8 @@ export default {
       const isClone = extraData?.isClone || false
       
       ball.gameData = {
-        hp: extraData?.hp || (isPlayer ? this.hp : 80),
-        maxHp: extraData?.hp || (isPlayer ? this.hp : 80),
+        hp: extraData?.hp || (isPlayer ? this.hp : ENEMY_DEFAULT_HP),
+        maxHp: extraData?.hp || (isPlayer ? this.hp : ENEMY_DEFAULT_HP),
         attack: isPlayer ? this.attack : (extraData?.attack || 8 + Math.floor(Math.random() * 5)),
         isPlayer: isPlayer || false,
         isDead: false,
@@ -343,19 +660,23 @@ export default {
         summonGrowth: extraData?.summonGrowth || 0,
         summonGrowthAcc: 0,
         summonAttackCooldown: 0,
+        // ⭐ 子弹系统：穿透次数 / 弹道类型
+        bulletPierce: extraData?.bulletPierce || 0,
+        bulletTrajectory: extraData?.bulletTrajectory || 'straight',
+        bulletHitTargets: [],
         // ⭐ 资源系统
         energy: 0,
-        maxEnergy: 100,
+        maxEnergy: MAX_ENERGY,
         growthLevel: 0,
         resources: {}
       }
 
       if (isBullet) {
-        ball.circleRadius = 14
+        ball.circleRadius = BULLET_RADIUS
       }
 
       if (isClone) {
-        ball.circleRadius = 20
+        ball.circleRadius = CLONE_DEFAULT_RADIUS
       }
       
       Matter.World.add(this.engine.world, ball)
@@ -383,32 +704,43 @@ export default {
       if (!body || !body.gameData || amount <= 0) return 0
       const data = body.gameData
 
+      // 无敌：完全免疫，且不消耗护盾
       if (data.invincible > 0) return 0
 
-      let finalAmount = amount
+      // 伤害下限
+      let finalAmount = Math.max(MIN_DAMAGE, amount)
 
+      // 伤害上限：单次最多造成35%最大HP的伤害（防秒杀）
+      const maxDmg = Math.max(MIN_DAMAGE, Math.round(data.maxHp * MAX_DAMAGE_PERCENT))
+      finalAmount = Math.min(finalAmount, maxDmg)
+
+      // 防御减免
       if (data.defense && data.defense.remaining > 0) {
         finalAmount = Math.round(finalAmount * (1 - data.defense.factor))
+        finalAmount = Math.max(MIN_DAMAGE, finalAmount) // 防御减免后仍有最低伤害
       }
 
+      let isCrit = false
       if (attacker && attacker.gameData) {
         const atkData = attacker.gameData
-        const isCrit = atkData.nextCrit || (atkData.critRate && atkData.critRate.remaining > 0 && Math.random() < atkData.critRate.factor)
+        isCrit = atkData.nextCrit || (atkData.critRate && atkData.critRate.remaining > 0 && Math.random() < atkData.critRate.factor)
         if (isCrit) {
-          finalAmount = Math.round(finalAmount * 1.8)
+          finalAmount = Math.round(finalAmount * CRIT_MULTIPLIER)
           if (atkData.nextCrit) atkData.nextCrit = false
-          // ⭐ 决斗模式：暴击触发震屏
           if (this.duelMode) {
-            this.duelShake = Math.max(this.duelShake, 5)
+            this.duelShake = Math.max(this.duelShake, 6)
           }
         }
       }
 
+      // 标记加成：改为加法叠加（与暴击加法而非乘法）
       if (data.mark && data.mark.remaining > 0) {
         finalAmount = Math.round(finalAmount * (1 + data.mark.factor))
       }
 
       let remain = finalAmount
+
+      // 护盾吸收（无敌时跳过护盾消耗）
       if (!ignoreShield && data.shield && data.shield > 0) {
         if (data.shield >= remain) {
           data.shield -= remain
@@ -424,6 +756,45 @@ export default {
         if (data.hp < 0) data.hp = 0
       }
 
+      // 记录受击时间（用于能量衰减判断）
+      data.lastHitTime = Date.now()
+      // 命中闪光效果
+      data.hitFlash = isCrit ? 1.5 : 1.0
+      data.lastHitWasCrit = isCrit
+
+      // ⭐ 受击粒子
+      if (body.position) {
+        const particleColor = isCrit ? '#ffd700' : '#fff'
+        const particleCount = isCrit ? 12 : 6
+        this.spawnParticles(body.position.x, body.position.y, {
+          count: particleCount,
+          color: particleColor,
+          speed: isCrit ? 3 : 1.5,
+          life: isCrit ? 0.4 : 0.25,
+          size: isCrit ? 3 : 2
+        })
+      }
+
+      // ⭐ 伤害飘字
+      if (body.position) {
+        this.damageTexts.push({
+          x: body.position.x + (Math.random() - 0.5) * 20,
+          y: body.position.y - 10 - Math.random() * 10,
+          value: Math.round(finalAmount),
+          isCrit: isCrit,
+          isHeal: false,
+          alpha: 1,
+          vy: -1.2 - Math.random() * 0.8,
+          life: 0.9
+        })
+      }
+
+      // ⭐ 暴击屏幕闪光
+      if (isCrit) {
+        this.screenFlash = Math.max(this.screenFlash, 0.3)
+      }
+
+      // 反伤
       if (attacker && data.reflect && data.reflect.remaining > 0 && remain > 0) {
         const reflectDmg = Math.round(remain * data.reflect.factor)
         if (reflectDmg > 0 && attacker.gameData && !attacker.gameData.isDead) {
@@ -477,7 +848,22 @@ export default {
             if (this.playerBall && !this.playerBall.gameData.isDead) {
               const oldHp = this.playerBall.gameData.hp
               this.playerBall.gameData.hp = Math.min(oldHp + amount, this.playerBall.gameData.maxHp)
+              const healed = this.playerBall.gameData.hp - oldHp
               this.addLog('[HEAL] 恢复血量 +' + amount + ' (当前: ' + Math.floor(this.playerBall.gameData.hp) + ')')
+              this.playSound('heal')
+              // ⭐ 治疗飘字
+              if (healed > 0 && this.playerBall.position) {
+                this.damageTexts.push({
+                  x: this.playerBall.position.x + (Math.random() - 0.5) * 15,
+                  y: this.playerBall.position.y - 10,
+                  value: Math.round(healed),
+                  isCrit: false,
+                  isHeal: true,
+                  alpha: 1,
+                  vy: -1,
+                  life: 0.9
+                })
+              }
             }
             break
           }
@@ -510,7 +896,7 @@ export default {
                 y: vel.y * (1 + percent)
               })
               this.addLog('[SPD] 速度 +' + (percent * 100) + '% 持续 ' + duration + '秒')
-              setTimeout(() => {
+              const timer = setTimeout(() => {
                 if (this.playerBall && !this.playerBall.gameData.isDead) {
                   const currentVel = this.playerBall.velocity
                   Matter.Body.setVelocity(this.playerBall, {
@@ -519,7 +905,9 @@ export default {
                   })
                   this.addLog('[END] 速度 buff 消失')
                 }
+                this._removeTimeout(timer)
               }, duration * 1000)
+              this._timeoutTimers.push(timer)
             }
             break
           }
@@ -853,7 +1241,9 @@ export default {
             const bSpeedY = action.speedY || 0
             const bAttack = action.attack || 5
             const bHp = action.hp || 30
-            this.shootBullet(bSpeedX, bSpeedY, bAttack, bHp)
+            const bPierce = action.pierce || 0
+            const bTrajectory = action.trajectory || 'straight'
+            this.shootBullet(bSpeedX, bSpeedY, bAttack, bHp, null, bPierce, bTrajectory)
             break
           }
           
@@ -1108,6 +1498,12 @@ export default {
             const hp = action.hp || 30
             const range = action.range || 120
             const dur = action.duration || 6
+            // 检查场上召唤物数量上限
+            const activeSummons = this.balls.filter(b => b.gameData.isClone && b.gameData.owner === 'player').length
+            if (activeSummons >= SUMMON_MAX_ACTIVE) {
+              this.addLog('[SUMMON] 召唤物已达上限(' + SUMMON_MAX_ACTIVE + ')，无法继续召唤')
+              break
+            }
             if (this.playerBall && !this.playerBall.gameData.isDead) {
               const pos = this.playerBall.position
               const container = this.$refs.container
@@ -1142,6 +1538,12 @@ export default {
             const hp = action.hp || 50
             const spd = action.speed || 2
             const dur = action.duration || 8
+            // 检查场上召唤物数量上限
+            const activeSummons = this.balls.filter(b => b.gameData.isClone && b.gameData.owner === 'player').length
+            if (activeSummons >= SUMMON_MAX_ACTIVE) {
+              this.addLog('[SUMMON] 召唤物已达上限(' + SUMMON_MAX_ACTIVE + ')，无法继续召唤')
+              break
+            }
             if (this.playerBall && !this.playerBall.gameData.isDead) {
               const pos = this.playerBall.position
               const container = this.$refs.container
@@ -1175,6 +1577,12 @@ export default {
             const hp = action.hp || 25
             const followDist = action.followDist || 40
             const dur = action.duration || 7
+            // 检查场上召唤物数量上限
+            const activeSummons = this.balls.filter(b => b.gameData.isClone && b.gameData.owner === 'player').length
+            if (activeSummons >= SUMMON_MAX_ACTIVE) {
+              this.addLog('[SUMMON] 召唤物已达上限(' + SUMMON_MAX_ACTIVE + ')，无法继续召唤')
+              break
+            }
             if (this.playerBall && !this.playerBall.gameData.isDead) {
               const pos = this.playerBall.position
               const follower = this.createBall(pos.x + 30, pos.y, 16, '#AF7AC5', false, {
@@ -1203,6 +1611,12 @@ export default {
             const hp = action.hp || 20
             const spd = action.speed || 4
             const dur = action.duration || 5
+            // 检查场上召唤物数量上限
+            const activeSummons = this.balls.filter(b => b.gameData.isClone && b.gameData.owner === 'player').length
+            if (activeSummons >= SUMMON_MAX_ACTIVE) {
+              this.addLog('[SUMMON] 召唤物已达上限(' + SUMMON_MAX_ACTIVE + ')，无法继续召唤')
+              break
+            }
             if (this.playerBall && !this.playerBall.gameData.isDead) {
               const pos = this.playerBall.position
               const chaser = this.createBall(pos.x, pos.y, 15, '#BB8FCE', false, {
@@ -1231,6 +1645,12 @@ export default {
             const triggerRange = action.triggerRange || 50
             const explosionRange = action.explosionRange || 70
             const dur = action.duration || 10
+            // 检查场上召唤物数量上限
+            const activeSummons = this.balls.filter(b => b.gameData.isClone && b.gameData.owner === 'player').length
+            if (activeSummons >= SUMMON_MAX_ACTIVE) {
+              this.addLog('[SUMMON] 召唤物已达上限(' + SUMMON_MAX_ACTIVE + ')，无法继续召唤')
+              break
+            }
             if (this.playerBall && !this.playerBall.gameData.isDead) {
               const pos = this.playerBall.position
               const container = this.$refs.container
@@ -1268,6 +1688,12 @@ export default {
             const baseHp = action.baseHp || 15
             const growth = action.growth || 2
             const dur = action.duration || 10
+            // 检查场上召唤物数量上限
+            const activeSummons = this.balls.filter(b => b.gameData.isClone && b.gameData.owner === 'player').length
+            if (activeSummons >= SUMMON_MAX_ACTIVE) {
+              this.addLog('[SUMMON] 召唤物已达上限(' + SUMMON_MAX_ACTIVE + ')，无法继续召唤')
+              break
+            }
             if (this.playerBall && !this.playerBall.gameData.isDead) {
               const pos = this.playerBall.position
               const growing = this.createBall(pos.x - 25, pos.y, 14, '#A569BD', false, {
@@ -1297,7 +1723,7 @@ export default {
             const amt = action.amount || 20
             if (this.playerBall && !this.playerBall.gameData.isDead) {
               const data = this.playerBall.gameData
-              data.energy = Math.min((data.energy || 0) + amt, data.maxEnergy || 100)
+              data.energy = Math.min((data.energy || 0) + amt, data.maxEnergy || MAX_ENERGY)
               this.addLog('[ENG] 获得能量 +' + amt + ' (当前: ' + Math.floor(data.energy) + '/' + data.maxEnergy + ')')
             }
             break
@@ -1321,8 +1747,8 @@ export default {
               data.maxHp += hpGain
               data.hp += hpGain
               data.growthLevel = (data.growthLevel || 0) + 1
-              const r = this.playerBall.circleRadius || 28
-              this.playerBall.circleRadius = Math.min(40, r + 0.5)
+              const r = this.playerBall.circleRadius || DEFAULT_BALL_RADIUS
+              this.playerBall.circleRadius = Math.min(MAX_BALL_RADIUS, r + 0.5)
               this.addLog('[GRW] 永久成长 Lv.' + data.growthLevel + ' ATK+' + atkGain + ' MaxHP+' + hpGain)
             }
             break
@@ -1354,7 +1780,7 @@ export default {
         if (data.isDead) continue
 
         const pos = b.position
-        const radius = b.circleRadius || 28
+        const radius = b.circleRadius || DEFAULT_BALL_RADIUS
         const vel = b.velocity || { x: 0, y: 0 }
         
         // 子弹特殊渲染
@@ -1404,7 +1830,7 @@ export default {
         let renderRadius = radius
         let dyingAlpha = 1
         if (data.duelDying > 0) {
-          const dyingProgress = 1 - (data.duelDying / 0.9) // 0→1
+          const dyingProgress = 1 - (data.duelDying / DUEL_DEATH_COUNTDOWN) // 0→1
           renderRadius = radius * (1 - dyingProgress * 0.6) // 缩小到 40%
           dyingAlpha = 0.4 + 0.5 * Math.abs(Math.sin(performance.now() * 0.03)) // 闪烁
         }
@@ -1486,6 +1912,19 @@ export default {
         ctx.arc(pos.x, pos.y, renderRadius, 0, Math.PI * 2)
         ctx.fillStyle = ballGrad
         ctx.fill()
+
+        // 命中闪光效果
+        if (data.hitFlash > 0) {
+          const flashRadius = renderRadius * (1 + data.hitFlash * 0.3)
+          ctx.beginPath()
+          ctx.arc(pos.x, pos.y, flashRadius, 0, Math.PI * 2)
+          const flashAlpha = Math.max(0, data.hitFlash - 0.3)
+          const flashColor = data.lastHitWasCrit ? 'rgba(255, 215, 0,' : 'rgba(255, 255, 255,'
+          ctx.fillStyle = flashColor + flashAlpha.toFixed(2) + ')'
+          ctx.fill()
+          data.hitFlash -= 0.08 // 每帧衰减
+          if (data.hitFlash < 0) data.hitFlash = 0
+        }
 
         // 3. 外环描边
         ctx.beginPath()
@@ -1670,6 +2109,41 @@ export default {
           ctx.fill()
         }
 
+        // ⭐ 残血狂暴（敌人 AI rage 模式）：红色脉动气焰 + 抖动
+        if (data.aiMode === 'rage') {
+          const pulse = 1 + 0.15 * Math.sin(performance.now() * 0.015)
+          const rageGrad = ctx.createRadialGradient(pos.x, pos.y, radius * 0.8, pos.x, pos.y, radius * pulse + 14)
+          rageGrad.addColorStop(0, 'rgba(255, 80, 50, 0.6)')
+          rageGrad.addColorStop(0.6, 'rgba(255, 50, 30, 0.3)')
+          rageGrad.addColorStop(1, 'rgba(200, 0, 0, 0)')
+          ctx.beginPath()
+          ctx.arc(pos.x, pos.y, radius * pulse + 14, 0, Math.PI * 2)
+          ctx.fillStyle = rageGrad
+          ctx.fill()
+        }
+
+        // ⭐ 路径巡航：淡紫色虚线轨迹环
+        if (data.cruise && data.cruise.remaining > 0) {
+          ctx.beginPath()
+          ctx.arc(pos.x, pos.y, radius + 3, 0, Math.PI * 2)
+          ctx.strokeStyle = 'rgba(155, 89, 182, 0.6)'
+          ctx.lineWidth = 1.5
+          ctx.setLineDash([3, 4])
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
+
+        // ⭐ 能量溢出加速：青色拖尾光晕
+        if (data.speedOverflowEnd && Date.now() < data.speedOverflowEnd) {
+          const tailGrad = ctx.createRadialGradient(pos.x, pos.y, radius, pos.x, pos.y, radius + 10)
+          tailGrad.addColorStop(0, 'rgba(0, 212, 170, 0.35)')
+          tailGrad.addColorStop(1, 'rgba(0, 212, 170, 0)')
+          ctx.beginPath()
+          ctx.arc(pos.x, pos.y, radius + 10, 0, Math.PI * 2)
+          ctx.fillStyle = tailGrad
+          ctx.fill()
+        }
+
         // 召唤物类型标记
         if (data.isClone && data.summonType) {
           if (data.summonType === 'turret') {
@@ -1753,50 +2227,112 @@ export default {
         ctx.shadowColor = 'transparent'
       ctx.shadowBlur = 0
         
-        // 7. 头顶血条
+        // 7. 头顶血条 + 护盾条 + 能量条
         const barWidth = radius * 2.4
         const barHeight = 5
         const bx = pos.x - barWidth / 2
         const by = pos.y - radius - 16
-        
+
+        // ⭐ 护盾条：在血条上方叠加，浅蓝色，表示护盾值（相对于maxHp的比例）
+        if (data.shield > 0) {
+          const shieldBarHeight = 3
+          const sby = by - shieldBarHeight - 1
+          const shieldRatio = Math.min(1, data.shield / data.maxHp)
+          const shieldWidth = barWidth * shieldRatio
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.7)'
+          ctx.fillRect(bx, sby, barWidth, shieldBarHeight)
+          ctx.fillStyle = 'rgba(135, 206, 250, 0.9)' // 浅蓝
+          ctx.fillRect(bx, sby, shieldWidth, shieldBarHeight)
+          ctx.strokeStyle = 'rgba(135, 206, 250, 0.5)'
+          ctx.lineWidth = 0.5
+          ctx.strokeRect(bx, sby, barWidth, shieldBarHeight)
+        }
+
+        // 血条背景
         ctx.fillStyle = 'rgba(0, 0, 0, 0.85)'
         ctx.fillRect(bx - 1, by - 1, barWidth + 2, barHeight + 2)
         ctx.fillStyle = 'rgba(20, 30, 40, 0.95)'
         ctx.fillRect(bx, by, barWidth, barHeight)
-        
+
         const ratio = Math.max(0, data.hp / data.maxHp)
         let barColor
         if (ratio > 0.6) barColor = '#00ffaa'
         else if (ratio > 0.3) barColor = '#f7dc6f'
         else barColor = '#ff7675'
-        
+
         const fillWidth = (barWidth - 2) * ratio
         ctx.fillStyle = barColor
         ctx.fillRect(bx + 1, by + 1, fillWidth, barHeight - 2)
-        
+
         ctx.strokeStyle = 'rgba(0, 212, 170, 0.6)'
         ctx.lineWidth = 0.5
         ctx.strokeRect(bx, by, barWidth, barHeight)
 
-        // 7.5 玩家能量条 + 成长等级
+        // ⭐ 能量条：所有单位都在血条下方显示
+        const energyBarHeight = 3
+        const eby = by + barHeight + 2
+        const energyRatio = Math.max(0, Math.min(1, (data.energy || 0) / (data.maxEnergy || 100)))
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)'
+        ctx.fillRect(bx, eby, barWidth, energyBarHeight)
+        // 能量条颜色：玩家/友方青色，敌方橙色
+        const energyColor = (data.isPlayer || data.isClone) ? '#00d4aa' : '#e67e22'
+        ctx.fillStyle = energyColor
+        ctx.fillRect(bx, eby, barWidth * energyRatio, energyBarHeight)
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)'
+        ctx.lineWidth = 0.5
+        ctx.strokeRect(bx, eby, barWidth, energyBarHeight)
+
+        // 状态图标绘制（能量条下方，更大更清晰的带色方块+缩写）
+        const buffs = []
+        const debuffs = []
+        if (data.shield > 0) buffs.push({ label: '盾', color: '#3498db', value: Math.round(data.shield) })
+        if (data.invincible > 0) buffs.push({ label: '无', color: '#f1c40f' })
+        if (data.berserk && data.berserk.remaining > 0) buffs.push({ label: '狂', color: '#e74c3c' })
+        if (data.defense && data.defense.remaining > 0) buffs.push({ label: '甲', color: '#2980b9' })
+        if (data.regen && data.regen.remaining > 0) buffs.push({ label: '愈', color: '#27ae60' })
+        if (data.critRate && data.critRate.remaining > 0) buffs.push({ label: '暴', color: '#c0392b' })
+        if (data.cdr && data.cdr.remaining > 0) buffs.push({ label: '速', color: '#1abc9c' })
+        if (data.nextCrit) buffs.push({ label: '必', color: '#e74c3c' })
+        if (data.reflect && data.reflect.remaining > 0) buffs.push({ label: '反', color: '#e67e22' })
+        if (data.stun > 0) debuffs.push({ label: '晕', color: '#9b59b6' })
+        if (data.poison && data.poison.remaining > 0) debuffs.push({ label: '毒', color: '#2ecc71' })
+        if (data.freeze && data.freeze.remaining > 0) debuffs.push({ label: '冻', color: '#5dade2' })
+        if (data.mark && data.mark.remaining > 0) debuffs.push({ label: '记', color: '#e74c3c' })
+        if (data.fear > 0) debuffs.push({ label: '惧', color: '#8e44ad' })
+        const allStatuses = [...buffs, ...debuffs]
+        if (allStatuses.length > 0) {
+          const iconW = 16
+          const iconH = 10
+          const iconGap = 2
+          const totalWidth = allStatuses.length * iconW + (allStatuses.length - 1) * iconGap
+          let iconX = pos.x - totalWidth / 2
+          const iconY = eby + energyBarHeight + 3
+          for (const s of allStatuses) {
+            // 背景
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.8)'
+            ctx.fillRect(iconX, iconY, iconW, iconH)
+            // 左侧色块
+            ctx.fillStyle = s.color
+            ctx.fillRect(iconX, iconY, 3, iconH)
+            // 文字
+            ctx.fillStyle = '#fff'
+            ctx.font = 'bold 9px "Courier New"'
+            ctx.textAlign = 'center'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(s.label, iconX + iconW / 2 + 1, iconY + iconH / 2 + 0.5)
+            iconX += iconW + iconGap
+          }
+          ctx.textBaseline = 'alphabetic'
+        }
+
+        // 7.5 玩家成长等级 + 资源显示
         if (data.isPlayer) {
-          const energyBarWidth = barWidth
-          const energyBarHeight = 3
-          const eby = by - energyBarHeight - 2
-          const energyRatio = Math.max(0, Math.min(1, (data.energy || 0) / (data.maxEnergy || 100)))
-
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.85)'
-          ctx.fillRect(bx - 1, eby - 1, energyBarWidth + 2, energyBarHeight + 2)
-          ctx.fillStyle = 'rgba(20, 30, 40, 0.95)'
-          ctx.fillRect(bx, eby, energyBarWidth, energyBarHeight)
-          ctx.fillStyle = '#16a085'
-          ctx.fillRect(bx + 1, eby + 1, (energyBarWidth - 2) * energyRatio, energyBarHeight - 2)
-
           if (data.growthLevel > 0) {
+            const levelY = by - 6
             ctx.font = 'bold 9px "Courier New"'
             ctx.textAlign = 'center'
             ctx.fillStyle = '#16a085'
-            ctx.fillText('Lv.' + data.growthLevel, pos.x, eby - 4)
+            ctx.fillText('Lv.' + data.growthLevel, pos.x, levelY)
           }
 
           if (data.resources) {
@@ -1912,22 +2448,30 @@ export default {
 
             const pairId = bodyA.id < bodyB.id ? bodyA.id + '_' + bodyB.id : bodyB.id + '_' + bodyA.id
             const now = Date.now()
-            // ⭐ 决斗模式碰撞冷却加长到 350ms，避免连续撞击秒杀
-            const collisionCooldown = this.duelMode ? 350 : 80
+            // ⭐ 决斗模式碰撞冷却 120ms（与普通模式接近，增加交战频率）
+            const collisionCooldown = this.duelMode ? 120 : 80
             if (this._lastCollisionTime[pairId]) {
               const elapsed = now - this._lastCollisionTime[pairId]
               if (elapsed < collisionCooldown) continue
             }
             this._lastCollisionTime[pairId] = now
 
-            // ⭐ 决斗模式 speedFactor 上限 0.6（高速碰撞不会满伤害）
-            const speedFactorMax = this.duelMode ? 0.6 : 1
+            // ⭐ 决斗模式 speedFactor 上限与普通模式一致
+            const speedFactorMax = this.duelMode ? 1.0 : 1.2
             const speedFactor = Math.min(speedFactorMax, Math.max(0.25, relSpeed / 6))
 
-            // ⭐ 决斗模式伤害再 ×0.5，从根本上降低秒杀风险
-            const duelDamageScale = this.duelMode ? 0.5 : 1
-            const baseDamageA = (dataA.attack || 0) * duelDamageScale
-            const baseDamageB = (dataB.attack || 0) * duelDamageScale
+            // ⭐ 冲撞时伤害加成（普通模式敌人 + 决斗模式双方）
+            const getDashBonus = (d) => {
+              if (d.dashTimeLeft > 0) return 1.4
+              return 1
+            }
+            const dashBonusA = getDashBonus(dataA)
+            const dashBonusB = getDashBonus(dataB)
+
+            // ⭐ 决斗模式伤害 ×0.8（略低于普通模式，但保持激烈交战）
+            const duelDamageScale = this.duelMode ? 0.8 : 1
+            const baseDamageA = (dataA.attack || 0) * duelDamageScale * dashBonusA
+            const baseDamageB = (dataB.attack || 0) * duelDamageScale * dashBonusB
             const damageA = Math.max(1, Math.round(baseDamageA * speedFactor))
             const damageB = Math.max(1, Math.round(baseDamageB * speedFactor))
 
@@ -1948,17 +2492,63 @@ export default {
               this.addPassiveEnergy(Math.max(1, Math.round(dealtB * 0.1)), '受到伤害')
             }
 
+            // ⭐ 子弹穿透逻辑：有穿透次数的子弹不立即死亡，可穿过多个目标
+            if (isABullet && dealtB > 0 && dataA.bulletPierce > 0) {
+              const targetId = bodyB.id
+              if (!dataA.bulletHitTargets.includes(targetId)) {
+                dataA.bulletHitTargets.push(targetId)
+                dataA.bulletPierce--
+              }
+              if (dataA.bulletPierce >= 0) {
+                dataA.hp = Math.max(1, dataA.hp) // 穿透期间保持存活
+              }
+            }
+            if (isBBullet && dealtA > 0 && dataB.bulletPierce > 0) {
+              const targetId = bodyA.id
+              if (!dataB.bulletHitTargets.includes(targetId)) {
+                dataB.bulletHitTargets.push(targetId)
+                dataB.bulletPierce--
+              }
+              if (dataB.bulletPierce >= 0) {
+                dataB.hp = Math.max(1, dataB.hp)
+              }
+            }
+
             const nameA = dataA.isPlayer ? '[PLYR]' : (dataA.isBullet ? '[BULLET]' : (dataA.isClone ? '[CLN]分身' : '[FOE]敌人'))
             const nameB = dataB.isPlayer ? '[PLYR]' : (dataB.isBullet ? '[BULLET]' : (dataB.isClone ? '[CLN]分身' : '[FOE]敌人'))
             const pct = Math.round(speedFactor * 100)
             this.addLog('[HIT] ' + nameA + ' ↔ ' + nameB + ' | ' + nameA + ':-' + damageB + ' ' + nameB + ':-' + damageA + ' [' + pct + '%]')
+
+            // ⭐ 碰撞粒子效果
+            const cx = (bodyA.position.x + bodyB.position.x) / 2
+            const cy = (bodyA.position.y + bodyB.position.y) / 2
+            const isCrit = dataA.lastHitWasCrit || dataB.lastHitWasCrit
+            if (isCrit) {
+              // 暴击：金色大粒子
+              this.spawnParticles(cx, cy, { count: 20, color: '#ffd700', speed: 4, life: 0.6, size: 4 })
+              this.playSound('crit')
+            } else if (relSpeed > 4) {
+              // 高速碰撞：白色火花
+              this.spawnParticles(cx, cy, { count: 12, color: '#fff', speed: 3, life: 0.4, size: 3 })
+              this.playSound('hit')
+            } else {
+              // 普通碰撞：少量粒子
+              this.spawnParticles(cx, cy, { count: 6, color: '#aaa', speed: 1.5, life: 0.3, size: 2 })
+            }
+            // 冲撞粒子（普通模式敌人 + 决斗模式双方）
+            if (dataA.dashTimeLeft > 0) {
+              this.spawnParticles(bodyA.position.x, bodyA.position.y, { count: 10, color: '#e74c3c', speed: 2.5, life: 0.4, size: 3 })
+            }
+            if (dataB.dashTimeLeft > 0) {
+              this.spawnParticles(bodyB.position.x, bodyB.position.y, { count: 10, color: '#e74c3c', speed: 2.5, life: 0.4, size: 3 })
+            }
 
             const dx = bodyB.position.x - bodyA.position.x
             const dy = bodyB.position.y - bodyA.position.y
             const dist = Math.sqrt(dx*dx + dy*dy)
             if (dist > 1) {
               // ⭐ 碰撞击退，确保双方弹开
-              const pushForce = this.duelMode ? 7 : 8
+              const pushForce = this.duelMode ? 8 : 8
               const normDx = dx / dist
               const normDy = dy / dist
               Matter.Body.setVelocity(bodyA, {
@@ -2016,16 +2606,16 @@ export default {
     checkDeath(body) {
       const data = body.gameData
       if (data && data.hp <= 0 && !data.isDead) {
-        // ⭐ 决斗模式：双方有 0.9 秒濒死动画，期间无敌、缩小，可能被对方先死而反败为胜
+        // ⭐ 决斗模式：双方有 DUEL_DEATH_COUNTDOWN 秒濒死动画，期间无敌、缩小，可能被对方先死而反败为胜
         if (this.duelMode && (data.playerId === 1 || data.playerId === 2)) {
           if (!data.duelDying) {
             // 首次进入濒死
-            data.duelDying = 0.9
+            data.duelDying = DUEL_DEATH_COUNTDOWN
             data.invincible = 1  // 濒死期间无敌，避免持续掉血
             const dname = data.duelName || (data.playerId === 1 ? '红方' : '蓝方')
-            this.addLog('[DUEL] ' + dname + ' 濒死！0.9秒内若对手先倒下则平局')
+            this.addLog('[DUEL] ' + dname + ' 濒死！' + DUEL_DEATH_COUNTDOWN + '秒内若对手先倒下则平局')
             // ⭐ 触发濒死震屏
-            this.duelShake = Math.max(this.duelShake, 8)
+            this.duelShake = Math.max(this.duelShake, DUEL_SHAKE_ON_DYING)
           }
           // 濒死期间不判定死亡，由 _updateDuelSuspense 倒计时结束后置 isDead
           return
@@ -2040,7 +2630,7 @@ export default {
         if (!data.isPlayer && !data.isBullet && !data.isClone) {
           this.killCount++
           // ⭐ 击杀敌人获得额外能量
-          this.addPassiveEnergy(20, '击杀敌人')
+          this.addPassiveEnergy(KILL_ENERGY_GAIN, '击杀敌人')
           this.triggerOnKill(body)
         }
 
@@ -2152,7 +2742,7 @@ export default {
           if (action.actions && action.actions.length > 0) {
             this.executeActions(action.actions, context)
           }
-          this.nearbyEnemyCooldown = 120
+          this.nearbyEnemyCooldown = TARGET_FPS * 2
         } else if (!hasNearby) {
           this.nearbyEnemyTriggered = false
         }
@@ -2183,6 +2773,46 @@ export default {
       for (let i = 0; i < this.balls.length; i++) {
         const ball = this.balls[i]
         if (ball && ball.gameData && !ball.gameData.isPlayer && ball.gameData.isDead) {
+          const data = ball.gameData
+          if (data.isBullet) {
+            // 子弹消失小闪光 + 粒子
+            this.summonDeathEffects.push({
+              x: ball.position.x,
+              y: ball.position.y,
+              radius: 0,
+              maxRadius: 20,
+              alpha: 0.6,
+              color: '#f1c40f'
+            })
+            this.spawnParticles(ball.position.x, ball.position.y, { count: 6, color: '#f1c40f', speed: 2, life: 0.3, size: 2 })
+          } else if (data.isClone) {
+            // 召唤物死亡爆炸 + 粒子
+            this.summonDeathEffects.push({
+              x: ball.position.x,
+              y: ball.position.y,
+              radius: 0,
+              maxRadius: 40,
+              alpha: 1,
+              color: data.summonType === 'trap' ? '#e67e22' : '#9b59b6'
+            })
+            this.spawnParticles(ball.position.x, ball.position.y, { count: 12, color: data.summonType === 'trap' ? '#e67e22' : '#9b59b6', speed: 3, life: 0.5, size: 3 })
+          } else {
+            // ⭐ 敌人击杀爆炸特效（更大更炫）+ 大量粒子 + 音效
+            this.killExplosions.push({
+              x: ball.position.x,
+              y: ball.position.y,
+              radius: 0,
+              maxRadius: 60 + Math.random() * 20,
+              alpha: 1,
+              color: '#ff6b35'
+            })
+            this.spawnParticles(ball.position.x, ball.position.y, { count: 30, color: '#ff6b35', speed: 5, life: 0.7, size: 4 })
+            this.spawnParticles(ball.position.x, ball.position.y, { count: 15, color: '#ffd700', speed: 3, life: 0.5, size: 3 })
+            // 屏幕震动+闪光+音效
+            this.duelShake = Math.max(this.duelShake, 4)
+            this.screenFlash = Math.max(this.screenFlash, 0.25)
+            this.playSound('kill')
+          }
           toRemove.push(ball)
         }
       }
@@ -2192,130 +2822,174 @@ export default {
     },
 
     updateAI() {
-      // ===== 决斗模式：P1 和 P2 互相追逐 =====
+      // ===== 统一 AI 入口：普通模式与角斗场模式使用相同的追击/冲撞/血量分段战术 =====
       if (this.duelMode && this.playerBall && this.player2Ball) {
-        this._updateDuelAI(this.playerBall, this.player2Ball)
-        this._updateDuelAI(this.player2Ball, this.playerBall)
+        // 角斗场：双方玩家互相攻击，使用与普通模式完全相同的 AI 逻辑
+        this._applyAIMovement(this.playerBall, this.player2Ball, 1, true)
+        this._applyAIMovement(this.player2Ball, this.playerBall, 1, true)
         return
       }
 
-      const enemies = []
-      for (let i = 0; i < this.balls.length; i++) {
-        const b = this.balls[i]
-        if (!b.gameData.isPlayer && !b.gameData.isDead && !b.gameData.isBullet && !b.gameData.isClone) {
-          enemies.push(b)
-        }
-      }
-
+      // 普通模式：所有敌人攻击玩家
       const player = this.playerBall
       if (!player || player.gameData.isDead) return
 
-      for (let i = 0; i < enemies.length; i++) {
-        const enemy = enemies[i]
-
-        if (enemy.gameData.stun > 0) continue
-
-        if (enemy.gameData.fear > 0) continue
-
-        const dx = player.position.x - enemy.position.x
-        const dy = player.position.y - enemy.position.y
-        const dist = Math.sqrt(dx * dx + dy * dy)
-
-        if (dist < 5) continue
-
-        const normDx = dx / dist
-        const normDy = dy / dist
-        const speedMult = enemy.gameData.enemySpeedMult || 1
-        // 临时加速 buff（由 buff_speed 动作触发）
-        let buffFactor = 1
-        if (enemy.gameData.enemySpeedBuffEnd && Date.now() < enemy.gameData.enemySpeedBuffEnd) {
-          buffFactor = enemy.gameData.enemySpeedBuffFactor || 1
-        } else if (enemy.gameData.enemySpeedBuffEnd) {
-          enemy.gameData.enemySpeedBuffEnd = 0
+      for (let i = 0; i < this.balls.length; i++) {
+        const b = this.balls[i]
+        if (!b.gameData.isPlayer && !b.gameData.isDead && !b.gameData.isBullet && !b.gameData.isClone) {
+          const speedMult = b.gameData.enemySpeedMult || 1
+          this._applyAIMovement(b, player, speedMult, false)
         }
-        const baseSpeed = 2.5 * speedMult * buffFactor
-
-        let vx, vy
-
-        if (dist < 60) {
-          const perpX = -normDy
-          const perpY = normDx
-          const dir = (Math.floor(enemy.gameData.aiTimer / 60) % 2 === 0) ? 1 : -1
-          vx = perpX * baseSpeed * 1.2 + normDx * 0.3
-          vy = perpY * baseSpeed * 1.2 + normDy * 0.3
-          vx = vx * dir
-          vy = vy * dir
-          enemy.gameData.aiTimer++
-        } else {
-          const speed = Math.min(4.5 * speedMult * buffFactor, baseSpeed + 30 / (dist + 20))
-          const wobble = Math.sin(enemy.gameData.aiTimer * 0.05) * 0.3
-          vx = normDx * speed + wobble * normDy
-          vy = normDy * speed - wobble * normDx
-          enemy.gameData.aiTimer++
-        }
-
-        Matter.Body.setVelocity(enemy, { x: vx, y: vy })
       }
     },
 
-    // 决斗模式 AI：积极随机游走 + 边界回中，不主动靠近对手
-    _updateDuelAI(self, target) {
+    // 统一 AI 核心：主动追击 + 冲撞 + 血量分段战术
+    // self: 执行 AI 的球体, target: 目标球体, speedMult: 速度倍率, isDuel: 是否决斗模式
+    _applyAIMovement(self, target, speedMult, isDuel) {
       if (!self || !target) return
       if (self.gameData.isDead) return
-      if (self.gameData.duelDying > 0) return
-      if (target.gameData.isDead) return
-      if (target.gameData.duelDying > 0) return
       if (self.gameData.stun > 0 || self.gameData.fear > 0) return
 
-      const t = self.gameData.aiTimer = (self.gameData.aiTimer || 0) + 1
+      // 决斗模式专属：跳过濒死中的球
+      if (isDuel) {
+        if (self.gameData.duelDying > 0) return
+        if (target.gameData.isDead) return
+        if (target.gameData.duelDying > 0) return
+        // 决斗热身期：原地轻微漂浮
+        if (this.duelWarmup > 0) {
+          const t = (self.gameData.aiTimer = (self.gameData.aiTimer || 0) + 1)
+          const sway = Math.sin(t * 0.04) * 0.6
+          const sway2 = Math.cos(t * 0.05) * 0.6
+          Matter.Body.setVelocity(self, { x: sway, y: sway2 })
+          return
+        }
+      } else {
+        if (target.gameData.isDead) return
+        // 普通模式：速度增益 buff
+        let buffFactor = 1
+        if (self.gameData.enemySpeedBuffEnd && Date.now() < self.gameData.enemySpeedBuffEnd) {
+          buffFactor = self.gameData.enemySpeedBuffFactor || 1
+        } else if (self.gameData.enemySpeedBuffEnd) {
+          self.gameData.enemySpeedBuffEnd = 0
+        }
+        speedMult *= buffFactor
+      }
+
+      const dx = target.position.x - self.position.x
+      const dy = target.position.y - self.position.y
+      const dist = Math.sqrt(dx * dx + dy * dy)
+      if (dist < 5) return
+
+      const normDx = dx / dist
+      const normDy = dy / dist
+      const baseSpeed = ENEMY_BASE_SPEED * speedMult
+
+      // 初始化冲撞冷却
+      if (self.gameData.dashCooldown === undefined) {
+        self.gameData.dashCooldown = ENEMY_DASH_COOLDOWN * Math.random()
+        self.gameData.dashTimeLeft = 0
+        self.gameData.dashVx = 0
+        self.gameData.dashVy = 0
+      }
+      if (self.gameData.dashCooldown > 0) self.gameData.dashCooldown -= DT
+      if (self.gameData.dashTimeLeft > 0) self.gameData.dashTimeLeft -= DT
+
+      // 边界检测：靠近墙壁时先脱离角落
       const container = this.$refs.container
       const w = container ? container.clientWidth : 500
       const h = container ? container.clientHeight : 400
       const px = self.position.x
       const py = self.position.y
-      const margin = 60
-
-      // ⭐ 开局热身：原地轻微漂浮
-      if (this.duelWarmup > 0) {
-        const sway = Math.sin(t * 0.04) * 0.6
-        const sway2 = Math.cos(t * 0.05) * 0.6
-        Matter.Body.setVelocity(self, { x: sway, y: sway2 })
-        return
-      }
-
-      // ⭐ 初始化游走状态
-      if (self.gameData.wanderTimer === undefined) {
-        self.gameData.wanderTimer = 0
-        self.gameData.wanderAngle = Math.random() * Math.PI * 2
-      }
-      self.gameData.wanderTimer--
-      if (self.gameData.wanderTimer <= 0) {
-        self.gameData.wanderAngle = Math.random() * Math.PI * 2
-        self.gameData.wanderDashing = Math.random() < 0.2
-        self.gameData.wanderTimer = 30 + Math.floor(Math.random() * 30) // 0.5~1 秒
-      }
-
-      // ⭐ 边界回中：靠近墙壁时强制转向场地中心，避免卡角落
-      let toCenterX = 0
-      let toCenterY = 0
       let nearWall = false
-      if (px < margin) { toCenterX = 1; nearWall = true }
-      else if (px > w - margin) { toCenterX = -1; nearWall = true }
-      if (py < margin) { toCenterY = 1; nearWall = true }
-      else if (py > h - margin) { toCenterY = -1; nearWall = true }
+      let toCenterX = 0, toCenterY = 0
+      if (px < DUEL_BOUNDARY_MARGIN) { toCenterX = 1; nearWall = true }
+      else if (px > w - DUEL_BOUNDARY_MARGIN) { toCenterX = -1; nearWall = true }
+      if (py < DUEL_BOUNDARY_MARGIN) { toCenterY = 1; nearWall = true }
+      else if (py > h - DUEL_BOUNDARY_MARGIN) { toCenterY = -1; nearWall = true }
 
+      const hpRatio = self.gameData.maxHp > 0 ? self.gameData.hp / self.gameData.maxHp : 1
       let vx, vy
-      if (nearWall) {
-        // 朝场地中心方向移动
+
+      // ⭐ 冲撞中：保持冲撞方向和速度
+      if (self.gameData.dashTimeLeft > 0) {
+        vx = self.gameData.dashVx
+        vy = self.gameData.dashVy
+      } else if (nearWall) {
+        // 被逼到角落时，朝场地中心偏移，同时向对手方向移动
         const len = Math.sqrt(toCenterX * toCenterX + toCenterY * toCenterY) || 1
-        const speed = 2.6
-        vx = (toCenterX / len) * speed
-        vy = (toCenterY / len) * speed
+        vx = (toCenterX / len) * 2.6 + normDx * 0.8
+        vy = (toCenterY / len) * 2.6 + normDy * 0.8
+      } else if (hpRatio < 0.25) {
+        // ⭐ 残血狂暴模式：速度大幅提升，拼死冲锋
+        const rageSpeed = baseSpeed * 1.5
+        vx = normDx * rageSpeed
+        vy = normDy * rageSpeed
+        const wobble = Math.sin((self.gameData.aiTimer || 0) * 0.15) * 0.3
+        vx += wobble * normDy * rageSpeed
+        vy -= wobble * normDx * rageSpeed
+        self.gameData.aiTimer = (self.gameData.aiTimer || 0) + 1
+        self.gameData.aiMode = 'rage'
+        // 残血时冲撞更频繁
+        if (self.gameData.dashCooldown <= 0 && dist > 30 && dist < 200) {
+          self.gameData.dashTimeLeft = ENEMY_DASH_DURATION
+          self.gameData.dashCooldown = ENEMY_DASH_COOLDOWN * 0.5
+          const dashSpeed = baseSpeed * ENEMY_DASH_SPEED
+          self.gameData.dashVx = normDx * dashSpeed
+          self.gameData.dashVy = normDy * dashSpeed
+          if (!isDuel) {
+            self.gameData.enemyAttackBuff = 1.5
+            self.gameData.enemyAttackBuffEnd = Date.now() + ENEMY_DASH_DURATION * 1000 + 500
+          }
+          this.playSound('dash')
+        }
+      } else if (hpRatio < 0.5) {
+        // ⭐ 中血量：谨慎绕圈 + 偶尔突进
+        const perpX = -normDy
+        const perpY = normDx
+        const dir = (Math.floor((self.gameData.aiTimer || 0) / 60) % 2 === 0) ? 1 : -1
+        const circleSpeed = baseSpeed * 1.2
+        vx = perpX * circleSpeed * dir + normDx * 0.2
+        vy = perpY * circleSpeed * dir + normDy * 0.2
+        self.gameData.aiTimer = (self.gameData.aiTimer || 0) + 1
+        self.gameData.aiMode = 'cautious'
+        const dashChance = isDuel ? 0.03 : 0.015
+        if (self.gameData.dashCooldown <= 0 && dist < 150 && dist > 40 && Math.random() < dashChance) {
+          self.gameData.dashTimeLeft = ENEMY_DASH_DURATION
+          self.gameData.dashCooldown = ENEMY_DASH_COOLDOWN
+          const dashSpeed = baseSpeed * ENEMY_DASH_SPEED
+          self.gameData.dashVx = normDx * dashSpeed
+          self.gameData.dashVy = normDy * dashSpeed
+          this.playSound('dash')
+        }
       } else {
-        const speed = self.gameData.wanderDashing ? 3.4 : 2.2
-        vx = Math.cos(self.gameData.wanderAngle) * speed
-        vy = Math.sin(self.gameData.wanderAngle) * speed
+        // ⭐ 高血量：激进追击 + 近身绕圈
+        if (dist < ENEMY_CLOSE_COMBAT_RANGE) {
+          const perpX = -normDy
+          const perpY = normDx
+          const dir = (Math.floor((self.gameData.aiTimer || 0) / 60) % 2 === 0) ? 1 : -1
+          vx = perpX * baseSpeed * 1.3 + normDx * 0.5
+          vy = perpY * baseSpeed * 1.3 + normDy * 0.5
+          vx *= dir
+          vy *= dir
+        } else {
+          const speed = Math.min(5 * speedMult, baseSpeed + 40 / (dist + 15))
+          const wobble = Math.sin((self.gameData.aiTimer || 0) * 0.05) * 0.3
+          vx = normDx * speed + wobble * normDy
+          vy = normDy * speed - wobble * normDx
+        }
+        self.gameData.aiTimer = (self.gameData.aiTimer || 0) + 1
+        self.gameData.aiMode = 'aggressive'
+        // 远距离时冲撞接敌
+        if (self.gameData.dashCooldown <= 0 && dist > 120 && dist < 250) {
+          self.gameData.dashTimeLeft = ENEMY_DASH_DURATION
+          self.gameData.dashCooldown = ENEMY_DASH_COOLDOWN
+          const dashSpeed = baseSpeed * ENEMY_DASH_SPEED
+          self.gameData.dashVx = normDx * dashSpeed
+          self.gameData.dashVy = normDy * dashSpeed
+          this.playSound('dash')
+        }
       }
+
       Matter.Body.setVelocity(self, { x: vx, y: vy })
     },
 
@@ -2344,11 +3018,28 @@ export default {
 
     // ⭐ 每帧处理持续状态效果：中毒掉血、冰冻减速
     updateStatusEffects() {
-      const dt = 1 / 60
+      const dt = DT
       const bodies = [this.playerBall, ...this.balls]
       for (const body of bodies) {
         if (!body || !body.gameData || body.gameData.isDead) continue
         const data = body.gameData
+
+        // 控制状态优先级：眩晕 > 恐惧 > 冻结，同时存在时只生效最高优先级的
+        let highestControl = null
+        for (let ci = 0; ci < CONTROL_PRIORITY.length; ci++) {
+          const cname = CONTROL_PRIORITY[ci]
+          if (cname === 'stun' && data.stun > 0) { highestControl = 'stun'; break }
+          if (cname === 'fear' && data.fear > 0) { highestControl = 'fear'; break }
+          if (cname === 'freeze' && data.freeze && data.freeze.remaining > 0) { highestControl = 'freeze'; break }
+        }
+        // 如果存在控制状态，低优先级的控制状态暂停计时（被覆盖）
+        if (highestControl === 'stun') {
+          // 恐惧和冻结暂停
+          if (data.fear > 0) data.fear += dt // 补偿被跳过的帧
+          if (data.freeze && data.freeze.remaining > 0) data.freeze.remaining += dt
+        } else if (highestControl === 'fear') {
+          if (data.freeze && data.freeze.remaining > 0) data.freeze.remaining += dt
+        }
 
         // 中毒：每秒扣血
         if (data.poison && data.poison.remaining > 0) {
@@ -2571,13 +3262,13 @@ export default {
           const dist = Math.sqrt(dx * dx + dy * dy)
           const targetDist = data.summonFollowDist || 40
           if (dist > targetDist + 5) {
-            const spd = 3.5
+            const spd = FOLLOWER_CHASE_SPEED
             Matter.Body.setVelocity(body, {
               x: (dx / dist) * spd,
               y: (dy / dist) * spd
             })
           } else if (dist < targetDist - 5) {
-            const spd = 1.5
+            const spd = FOLLOWER_RETREAT_SPEED
             Matter.Body.setVelocity(body, {
               x: -(dx / dist) * spd,
               y: -(dy / dist) * spd
@@ -2670,7 +3361,7 @@ export default {
             data.maxHp += grow * 3
             data.hp += grow * 3
             if (body.circleRadius) {
-              body.circleRadius = Math.min(28, body.circleRadius + 1)
+              body.circleRadius = Math.min(GROWING_BODY_MAX_RADIUS, body.circleRadius + 1)
             }
           }
           let nearest = null
@@ -2697,6 +3388,23 @@ export default {
               })
             }
           }
+        }
+
+        // 能量衰减：离开战斗 ENERGY_DECAY_DELAY 秒后开始衰减
+        if (data.energy > 0 && data.maxEnergy > 0) {
+          const lastCombat = data.lastHitTime || 0
+          const timeSinceCombat = Date.now() - lastCombat
+          if (timeSinceCombat > ENERGY_DECAY_DELAY * 1000) {
+            data.energy = Math.max(0, data.energy - ENERGY_DECAY_RATE * dt)
+          }
+        }
+        // 能量溢出奖励：超过100%时获得短暂加速
+        if (data.energy > data.maxEnergy) {
+          const overflow = data.energy - data.maxEnergy
+          data.energy = data.maxEnergy
+          // 每溢出10点能量 = 1秒加速
+          const boostDuration = Math.min(5, overflow / 10)
+          data.speedOverflowEnd = Date.now() + boostDuration * 1000
         }
       }
 
@@ -2787,6 +3495,83 @@ export default {
       }
     },
 
+    // ⭐ 追踪弹道更新：追踪子弹自动调整方向飞向最近敌人
+    updateHomingBullets() {
+      for (const b of this.balls) {
+        const data = b.gameData
+        if (!data || data.isDead || !data.isBullet || data.bulletTrajectory !== 'homing') continue
+
+        let nearest = null
+        let minDist = Infinity
+        const bx = b.position.x
+        const by = b.position.y
+        const bulletFaction = data.owner || ''
+
+        for (const target of this.balls) {
+          const td = target.gameData
+          if (!td || td.isDead || td.isBullet || td.isClone) continue
+          // 同阵营不追踪
+          const targetFaction = td.isPlayer ? (td.playerId === 2 ? 'player2' : 'player1') : 'enemy'
+          if (bulletFaction.startsWith('player') && targetFaction.startsWith('player')) continue
+          if (bulletFaction === 'enemy' && targetFaction === 'enemy') continue
+          const dx = target.position.x - bx
+          const dy = target.position.y - by
+          const dist = dx * dx + dy * dy
+          if (dist < minDist) { minDist = dist; nearest = target }
+        }
+
+        if (nearest) {
+          const dx = nearest.position.x - bx
+          const dy = nearest.position.y - by
+          const dist = Math.sqrt(dx * dx + dy * dy)
+          if (dist > 1) {
+            const speed = Math.sqrt(b.velocity.x ** 2 + b.velocity.y ** 2) || 5
+            const turnRate = 0.08 // 转向速率
+            let nx = dx / dist
+            let ny = dy / dist
+            // 平滑转向
+            const vx = b.velocity.x
+            const vy = b.velocity.y
+            const curSpeed = Math.sqrt(vx * vx + vy * vy) || 1
+            const curNx = vx / curSpeed
+            const curNy = vy / curSpeed
+            const newNx = curNx + (nx - curNx) * turnRate
+            const newNy = curNy + (ny - curNy) * turnRate
+            const len = Math.sqrt(newNx * newNx + newNy * newNy) || 1
+            Matter.Body.setVelocity(b, {
+              x: (newNx / len) * speed,
+              y: (newNy / len) * speed
+            })
+          }
+        }
+      }
+    },
+
+    // ⭐ 粒子拖尾：冲撞中的敌人和高速子弹
+    _emitTrailParticles() {
+      if (this.particles.length > 200) return
+      for (const ball of this.balls) {
+        if (!ball || !ball.gameData || ball.gameData.isDead) continue
+        const data = ball.gameData
+        // 冲撞拖尾
+        if (data.dashTimeLeft > 0 && Math.random() < 0.6) {
+          this.spawnParticles(ball.position.x, ball.position.y, {
+            count: 2, color: '#e74c3c', speed: 0.8, life: 0.25, size: 2
+          })
+        }
+        // 子弹拖尾
+        if (data.isBullet && ball.velocity) {
+          const speed = Math.sqrt(ball.velocity.x ** 2 + ball.velocity.y ** 2)
+          if (speed > 3 && Math.random() < 0.5) {
+            this.spawnParticles(ball.position.x, ball.position.y, {
+              count: 1, color: data.owner === 'player' ? '#f1c40f' : '#ff4444',
+              speed: 0.5, life: 0.2, size: 1.5
+            })
+          }
+        }
+      }
+    },
+
     gameLoop() {
       this.updateAI()
       this.cleanDeadEnemies()
@@ -2794,8 +3579,14 @@ export default {
       // ⭐ 最小速度保底 - 防止小球被困静止
       this.ensureMinSpeed()
 
+      // ⭐ 冲撞/子弹粒子拖尾
+      this._emitTrailParticles()
+
       // ⭐ 处理持续状态效果（中毒/冰冻）
       this.updateStatusEffects()
+
+      // ⭐ 追踪弹道更新：追踪子弹自动调整方向飞向最近敌人
+      this.updateHomingBullets()
 
       // ⭐ 检查条件触发
       this.checkHpThreshold()
@@ -2834,6 +3625,7 @@ export default {
       const cfg = this.arenaConfig
       const w = canvas.width
       const h = canvas.height
+      const dt = 1 / 60
 
       // 清屏（不使用透明清屏，避免叠加残留）
       ctx.fillStyle = cfg.bgColor || '#0f1a24'
@@ -2874,9 +3666,115 @@ export default {
 
       ctx.restore()
 
+      // 召唤物死亡爆炸特效
+      for (let i = this.summonDeathEffects.length - 1; i >= 0; i--) {
+        const eff = this.summonDeathEffects[i]
+        eff.radius += 2
+        eff.alpha -= 0.04
+        if (eff.alpha <= 0 || eff.radius >= eff.maxRadius) {
+          this.summonDeathEffects.splice(i, 1)
+          continue
+        }
+        ctx.beginPath()
+        ctx.arc(eff.x, eff.y, eff.radius, 0, Math.PI * 2)
+        ctx.strokeStyle = eff.color
+        ctx.globalAlpha = eff.alpha
+        ctx.lineWidth = 2
+        ctx.stroke()
+        ctx.globalAlpha = 1
+      }
+
+      // ⭐ 击杀爆炸特效（更大，双层，带粒子感）
+      for (let i = this.killExplosions.length - 1; i >= 0; i--) {
+        const eff = this.killExplosions[i]
+        eff.radius += 3
+        eff.alpha -= 0.03
+        if (eff.alpha <= 0 || eff.radius >= eff.maxRadius) {
+          this.killExplosions.splice(i, 1)
+          continue
+        }
+        // 外圈
+        ctx.beginPath()
+        ctx.arc(eff.x, eff.y, eff.radius, 0, Math.PI * 2)
+        ctx.strokeStyle = eff.color
+        ctx.globalAlpha = eff.alpha
+        ctx.lineWidth = 3
+        ctx.stroke()
+        // 内圈
+        ctx.beginPath()
+        ctx.arc(eff.x, eff.y, eff.radius * 0.6, 0, Math.PI * 2)
+        ctx.strokeStyle = '#fff'
+        ctx.globalAlpha = eff.alpha * 0.6
+        ctx.lineWidth = 2
+        ctx.stroke()
+        // 填充光晕
+        const grad = ctx.createRadialGradient(eff.x, eff.y, 0, eff.x, eff.y, eff.radius)
+        grad.addColorStop(0, `rgba(255, 200, 80, ${eff.alpha * 0.5})`)
+        grad.addColorStop(1, 'rgba(255, 100, 50, 0)')
+        ctx.beginPath()
+        ctx.arc(eff.x, eff.y, eff.radius, 0, Math.PI * 2)
+        ctx.fillStyle = grad
+        ctx.globalAlpha = eff.alpha
+        ctx.fill()
+        ctx.globalAlpha = 1
+      }
+
+      // ⭐ 伤害/治疗飘字
+      for (let i = this.damageTexts.length - 1; i >= 0; i--) {
+        const t = this.damageTexts[i]
+        t.y += t.vy
+        t.life -= 1 / 60
+        t.alpha = Math.max(0, t.life / 0.9)
+        if (t.life <= 0) {
+          this.damageTexts.splice(i, 1)
+          continue
+        }
+        ctx.globalAlpha = t.alpha
+        if (t.isHeal) {
+          // 治疗：绿色带+号
+          ctx.fillStyle = '#2ecc71'
+          ctx.font = 'bold 14px "Courier New"'
+          ctx.textAlign = 'center'
+          ctx.strokeStyle = '#000'
+          ctx.lineWidth = 3
+          ctx.strokeText('+' + t.value, t.x, t.y)
+          ctx.fillText('+' + t.value, t.x, t.y)
+        } else if (t.isCrit) {
+          // 暴击：大号红色加粗
+          ctx.fillStyle = '#ffeb3b'
+          ctx.font = 'bold 18px "Courier New"'
+          ctx.textAlign = 'center'
+          ctx.strokeStyle = '#c0392b'
+          ctx.lineWidth = 4
+          ctx.strokeText(t.value + '!', t.x, t.y)
+          ctx.fillText(t.value + '!', t.x, t.y)
+        } else {
+          // 普通伤害：白色
+          ctx.fillStyle = '#fff'
+          ctx.font = 'bold 12px "Courier New"'
+          ctx.textAlign = 'center'
+          ctx.strokeStyle = '#000'
+          ctx.lineWidth = 3
+          ctx.strokeText(t.value, t.x, t.y)
+          ctx.fillText(t.value, t.x, t.y)
+        }
+        ctx.globalAlpha = 1
+      }
+
+      // ⭐ 粒子系统：更新并渲染
+      this.updateParticles(dt)
+      this.drawParticles(ctx)
+
       // ⭐ 决战时刻：屏幕边缘红色脉冲（不受震屏影响）
       if (this.duelClutch) {
         this._drawClutchOverlay(ctx, w, h)
+      }
+
+      // ⭐ 屏幕闪光（暴击/击杀时）
+      if (this.screenFlash > 0) {
+        ctx.fillStyle = `rgba(255, 255, 255, ${this.screenFlash})`
+        ctx.fillRect(0, 0, w, h)
+        this.screenFlash = Math.max(0, this.screenFlash - 0.05)
       }
 
       // 绘制斗蛐蛐模式 HUD
@@ -3255,10 +4153,10 @@ export default {
       this._timeoutTimers = []
     },
 
-    shootBullet(speedX, speedY, attack, hp, fromBall) {
+    shootBullet(speedX, speedY, attack, hp, fromBall, pierce, trajectory) {
       const shooter = fromBall || this._currentCaster || this.playerBall
       if (!shooter || shooter.gameData.isDead) return
-      
+
       const container = this.$refs.container
       const w = container.clientWidth || 500
       const h = container.clientHeight || 400
@@ -3268,15 +4166,17 @@ export default {
       const owner = this._currentOwner || 'player'
       const isPlayerBullet = owner.startsWith('player')
       const bulletColor = owner === 'player2' ? '#4A90D9' : (owner === 'player1' ? '#F1C40F' : '#FF4444')
-      
+
       const spawnX = Math.min(Math.max(pos.x, 30), w - 30)
       const spawnY = Math.min(Math.max(pos.y, 30), h - 30)
 
-      const bullet = this.createBall(spawnX, spawnY, 14, bulletColor, false, {
+      const bullet = this.createBall(spawnX, spawnY, BULLET_RADIUS, bulletColor, false, {
         hp: hp || 30,
         attack: attack || 5,
         isBullet: true,
-        owner: owner
+        owner: owner,
+        bulletPierce: pierce || 0,
+        bulletTrajectory: trajectory || 'straight'
       })
 
       Matter.Body.setVelocity(bullet, {
@@ -3284,14 +4184,17 @@ export default {
         y: speedY || 0
       })
 
-      this.addLog('[BLT] 发射子弹 | ATK:' + (attack || 5) + ' HP:' + (hp || 30))
+      this.addLog('[BLT] 发射子弹 | ATK:' + (attack || 5) + ' HP:' + (hp || 30) + ' 穿透:' + (pierce || 0) + ' 弹道:' + (trajectory || 'straight'))
+      // ⭐ 子弹发射粒子 + 音效
+      this.spawnParticles(spawnX, spawnY, { count: 5, color: bulletColor, speed: 1.5, life: 0.2, size: 2 })
+      this.playSound('bullet')
 
       const timer = setTimeout(() => {
         if (bullet && !bullet.gameData.isDead) {
           bullet.gameData.isDead = true
         }
         this._removeTimeout(timer)
-      }, 5000)
+      }, BULLET_LIFETIME)
       this._timeoutTimers.push(timer)
     },
 
@@ -3335,7 +4238,7 @@ export default {
         : cfgType
       const enemyLogic = this.getEnemyLogic(actualType, difficulty)
 
-      const enemy = this.createBall(x, y, 26, enemyLogic.color, false, {
+      const enemy = this.createBall(x, y, ENEMY_DEFAULT_RADIUS, enemyLogic.color, false, {
         hp: enemyLogic.hp,
         attack: enemyLogic.attack,
         isEnemy: true
@@ -3442,7 +4345,7 @@ export default {
             const spd = Math.sqrt((action.speedX || 5) ** 2 + (action.speedY || 0) ** 2) || 5
             const spawnX = enemy.position.x + (dx / dist) * 30
             const spawnY = enemy.position.y + (dy / dist) * 30
-            const bullet = this.createBall(spawnX, spawnY, 12, '#FF4444', false, {
+            const bullet = this.createBall(spawnX, spawnY, BULLET_RADIUS - 2, '#FF4444', false, {
               hp: action.hp || 20,
               attack: action.attack || 5,
               isBullet: true,
@@ -3454,7 +4357,7 @@ export default {
             const bt = setTimeout(() => {
               if (bullet && !bullet.gameData.isDead) bullet.gameData.isDead = true
               self._removeTimeout(bt)
-            }, 5000)
+            }, BULLET_LIFETIME)
             this._timeoutTimers.push(bt)
             break
           }
@@ -3480,6 +4383,8 @@ export default {
       this.duelP1Name = p1Name || '玩家1'
       this.duelP2Name = p2Name || '玩家2'
       this.duelPickups = []
+      // ⭐ 保存普通模式配置快照，决斗结束后恢复，避免设置混淆
+      this._savedArenaConfig = JSON.parse(JSON.stringify(this.arenaConfig))
       // ⭐ 悬念系统重置
       this.duelClutch = false
       this.duelShake = 0
@@ -3496,15 +4401,15 @@ export default {
       this._spawnDuelObstacles(obsCount, w, h)
 
       // ⭐ 决斗血量加成 ×3，延长战斗增加悬念
-      const p1HpBoost = Math.round((p1Data.hp || 100) * 3)
-      const p2HpBoost = Math.round((p2Data.hp || 100) * 3)
+      const p1HpBoost = Math.round((p1Data.hp || DEFAULT_PLAYER_HP) * DUEL_HP_BOOST_MULTIPLIER)
+      const p2HpBoost = Math.round((p2Data.hp || DEFAULT_PLAYER_HP) * DUEL_HP_BOOST_MULTIPLIER)
 
       // 重置玩家1（左侧）
       const p1 = this.playerBall
       p1.gameData.hp = p1HpBoost
       p1.gameData.maxHp = p1HpBoost
-      p1.gameData.attack = p1Data.attack || 10
-      p1.gameData.baseAttack = p1Data.attack || 10
+      p1.gameData.attack = p1Data.attack || DEFAULT_PLAYER_ATTACK
+      p1.gameData.baseAttack = p1Data.attack || DEFAULT_PLAYER_ATTACK
       p1.gameData.isDead = false
       p1.gameData.playerId = 1
       p1.gameData.duelName = p1Name || '玩家1'
@@ -3542,16 +4447,16 @@ export default {
       Matter.Body.setVelocity(p1, { x: p1Data.speedX || 3, y: p1Data.speedY || 2 })
 
       // 创建玩家2（右侧）
-      const p2 = this.createBall(w * 0.75, h / 2 + 20, 28, '#4A90D9', true, {
+      const p2 = this.createBall(w * 0.75, h / 2 + 20, DEFAULT_BALL_RADIUS, '#4A90D9', true, {
         hp: p2HpBoost,
-        attack: p2Data.attack || 10
+        attack: p2Data.attack || DEFAULT_PLAYER_ATTACK
       })
       p2.gameData.hp = p2HpBoost
       p2.gameData.maxHp = p2HpBoost
       p2.gameData.playerId = 2
       p2.gameData.isPlayer2 = true
       p2.gameData.duelName = p2Name || '玩家2'
-      p2.gameData.baseAttack = p2Data.attack || 10
+      p2.gameData.baseAttack = p2Data.attack || DEFAULT_PLAYER_ATTACK
       p2.gameData.duelDying = 0       // ⭐ 濒死计时器
       p2.gameData.duelLastStand = false
       p2.gameData.aiTimer = 0
@@ -3574,24 +4479,24 @@ export default {
       this.addLog('[DUEL] 角斗开始！' + this.duelP1Name + ' VS ' + this.duelP2Name)
       this.$emit('duel-start', { p1Name: this.duelP1Name, p2Name: this.duelP2Name })
 
-      // ⭐ 开局 2 秒双方无敌 + 互不吸引，给玩家观察开场
-      if (this.playerBall) this.playerBall.gameData.invincible = 2
-      if (this.player2Ball) this.player2Ball.gameData.invincible = 2
-      this.duelWarmup = 2 // 秒，AI 在此期间不冲撞
+      // ⭐ 开局热身期间双方无敌 + 互不吸引，给玩家观察开场
+      if (this.playerBall) this.playerBall.gameData.invincible = DUEL_WARMUP_DURATION
+      if (this.player2Ball) this.player2Ball.gameData.invincible = DUEL_WARMUP_DURATION
+      this.duelWarmup = DUEL_WARMUP_DURATION // 秒，AI 在此期间不冲撞
 
-      // ⭐ 12秒后启动毒圈（从热身结束后算起），迫使双方靠近交战
+      // ⭐ 毒圈延迟启动，迫使双方靠近交战
       this.poisonRing = null
       const ringTimer = setTimeout(() => {
         if (!this.duelMode || this.duelWinner) return
         this._startPoisonRing(w, h)
-      }, 12000)
+      }, DUEL_POISON_RING_DELAY * 1000)
       this._duelTimers.push(ringTimer)
 
-      // 每6秒生成一个回血点
+      // 每隔指定时间生成一个回血点
       const pickupTimer = setInterval(() => {
         if (!this.duelMode || this.duelWinner) return
         this._spawnHealPickup(w, h)
-      }, 6000)
+      }, DUEL_PICKUP_SPAWN_INTERVAL * 1000)
       this._duelTimers.push(pickupTimer)
       // 立即生成第一个
       this._spawnHealPickup(w, h)
@@ -3607,14 +4512,14 @@ export default {
       }
       const cx = w / 2
       const cy = h / 2
-      const safeR = 80 // 中心安全半径，障碍物不能放在这里
+      const safeR = DUEL_OBSTACLE_SAFE_RADIUS // 中心安全半径，障碍物不能放在这里
 
       let placed = 0
       let attempts = 0
       while (placed < count && attempts < 50) {
         attempts++
-        const x = 60 + Math.random() * (w - 120)
-        const y = 60 + Math.random() * (h - 120)
+        const x = DUEL_OBSTACLE_MARGIN + Math.random() * (w - DUEL_OBSTACLE_MARGIN * 2)
+        const y = DUEL_OBSTACLE_MARGIN + Math.random() * (h - DUEL_OBSTACLE_MARGIN * 2)
         const dx = x - cx
         const dy = y - cy
         if (Math.sqrt(dx * dx + dy * dy) < safeR) continue
@@ -3642,18 +4547,18 @@ export default {
 
     // 生成回血点
     _spawnHealPickup(w, h) {
-      const margin = 60
+      const margin = DUEL_BOUNDARY_MARGIN
       const pickups = this.duelPickups || []
-      // 场地最多同时存在3个回血点
-      if (pickups.length >= 3) {
+      // 场地最多同时存在指定数量回血点
+      if (pickups.length >= DUEL_PICKUP_MAX_COUNT) {
         pickups.shift()
       }
       this.duelPickups.push({
         x: margin + Math.random() * (w - margin * 2),
         y: margin + Math.random() * (h - margin * 2),
-        radius: 12,
-        healAmount: 15,
-        life: 8,  // 存在8秒
+        radius: DUEL_PICKUP_RADIUS,
+        healAmount: DUEL_PICKUP_HEAL_AMOUNT,
+        life: DUEL_PICKUP_LIFETIME,
         age: 0
       })
     },
@@ -3666,9 +4571,9 @@ export default {
         centerX: cx,
         centerY: cy,
         radius: maxR,
-        targetRadius: 70,
-        shrinkSpeed: 12, // px/秒，加快缩小促使双方接触
-        damage: 3,        // 每秒伤害，提高圈外惩罚
+        targetRadius: DUEL_POISON_RING_TARGET_RADIUS,
+        shrinkSpeed: DUEL_POISON_RING_SHRINK_SPEED,
+        damage: DUEL_POISON_RING_DAMAGE,
         startTime: Date.now()
       }
       this.addLog('[DUEL] 毒圈已启动！处于圈外将持续受到伤害')
@@ -3678,7 +4583,7 @@ export default {
     _updatePoisonRing() {
       if (!this.poisonRing || !this.duelMode) return
       const ring = this.poisonRing
-      const dt = 1 / 60 // 每帧约 1/60 秒
+      const dt = DT // 每帧时间步长
 
       // 缩小半径
       if (ring.radius > ring.targetRadius) {
@@ -3708,7 +4613,7 @@ export default {
     _updatePickups() {
       if (!this.duelPickups || !this.duelMode) return
       const pickups = this.duelPickups
-      const dt = 1 / 60
+      const dt = DT
 
       for (let i = pickups.length - 1; i >= 0; i--) {
         const p = pickups[i]
@@ -3725,12 +4630,14 @@ export default {
           const dx = ball.position.x - p.x
           const dy = ball.position.y - p.y
           const dist = Math.sqrt(dx * dx + dy * dy)
-          if (dist < p.radius + 28) {
+          if (dist < p.radius + DEFAULT_BALL_RADIUS) {
             const beforeHp = ball.gameData.hp
             ball.gameData.hp = Math.min(ball.gameData.maxHp, ball.gameData.hp + p.healAmount)
             const healed = ball.gameData.hp - beforeHp
             if (healed > 0) {
               this.addLog('[DUEL] ' + (ball.gameData.duelName || '小球') + ' 拾取回血点，恢复 ' + Math.round(healed) + ' 血')
+              this.playSound('pickup')
+              this.spawnParticles(p.x, p.y, { count: 12, color: '#2ecc71', speed: 2.5, life: 0.5, size: 3 })
             }
             pickups.splice(i, 1)
             break
@@ -3782,31 +4689,24 @@ export default {
 
     stopDuel() {
       this._stopDuelTimers()
+      // ⭐ 恢复决斗前保存的普通模式配置，重建时使用正确的物理参数
+      if (this._savedArenaConfig) {
+        const saved = this._savedArenaConfig
+        this._savedArenaConfig = null
+        // 逐字段恢复，确保 rebuildArena 时使用正确的配置
+        Object.assign(this.arenaConfig, saved)
+      }
+      // ⭐ 完整物理引擎重建：清除所有决斗残留（障碍、P2、毒圈、回血点等）
+      // rebuildArena 会重建 engine、playerBall、walls、obstacles，并启动游戏循环
       this.duelMode = false
-      // ⭐ 恢复正常时间流速
       this.duelClutch = false
       this.duelShake = 0
       this.duelWarmup = 0
-      if (this.engine && this.engine.timing) {
-        this.engine.timing.timeScale = 1
-      }
       this.duelWinner = null
       this.poisonRing = null
       this.duelPickups = []
-      // 移除障碍物
-      const toRemove = this.balls.filter(b => b.gameData && b.gameData.isObstacle)
-      for (const b of toRemove) {
-        Matter.World.remove(this.engine.world, b)
-      }
-      this.balls = this.balls.filter(b => !(b.gameData && b.gameData.isObstacle))
-      // 移除 P2
-      if (this.player2Ball) {
-        Matter.World.remove(this.engine.world, this.player2Ball)
-        const idx = this.balls.indexOf(this.player2Ball)
-        if (idx > -1) this.balls.splice(idx, 1)
-        this.player2Ball = null
-      }
-      this.addLog('[DUEL] 对战已结束')
+      this.addLog('[DUEL] 对战已结束，场地已重置')
+      this.rebuildArena()
     },
 
     // 检查对战胜负（每帧调用）
@@ -3817,26 +4717,44 @@ export default {
       if (p1Dead && p2Dead) {
         this.duelWinner = 'draw'
         this.addLog('[DUEL] 双方同归于尽！平局！')
-        // ⭐ 结束时恢复正常流速
+        this.playSound('defeat')
         if (this.engine && this.engine.timing) this.engine.timing.timeScale = 1
         this.$emit('duel-end', { winner: 'draw', winnerName: '平局', p1Name: this.duelP1Name, p2Name: this.duelP2Name })
+        this._scheduleDuelReset()
       } else if (p1Dead) {
         this.duelWinner = 'p2'
         this.addLog('[DUEL] ' + this.duelP2Name + ' 获胜！')
+        this.playSound('defeat')
         if (this.engine && this.engine.timing) this.engine.timing.timeScale = 1
         this.$emit('duel-end', { winner: 'p2', winnerName: this.duelP2Name, p1Name: this.duelP1Name, p2Name: this.duelP2Name })
+        this._scheduleDuelReset()
       } else if (p2Dead) {
         this.duelWinner = 'p1'
         this.addLog('[DUEL] ' + this.duelP1Name + ' 获胜！')
+        this.playSound('victory')
         if (this.engine && this.engine.timing) this.engine.timing.timeScale = 1
         this.$emit('duel-end', { winner: 'p1', winnerName: this.duelP1Name, p1Name: this.duelP1Name, p2Name: this.duelP2Name })
+        this._scheduleDuelReset()
       }
+    },
+
+    // ⭐ 决斗结束后延迟重建场地，让玩家看到结果横幅
+    _scheduleDuelReset() {
+      if (this._duelResetTimer) return
+      this._duelResetTimer = setTimeout(() => {
+        this._duelResetTimer = null
+        // 只有在玩家没有手动点击"停止"的情况下才自动重置
+        if (this.duelMode) {
+          this.stopDuel()
+        }
+      }, 2500)
+      this._timeoutTimers.push(this._duelResetTimer)
     },
 
     // ⭐ 决斗悬念系统：濒死倒计时、决战时刻慢动作、绝地反击、震屏衰减
     _updateDuelSuspense() {
       if (!this.duelMode || this.duelWinner) return
-      const dt = 1 / 60
+      const dt = DT
       // ⭐ 热身倒计时
       if (this.duelWarmup > 0) {
         this.duelWarmup -= dt
@@ -3866,31 +4784,31 @@ export default {
             data.hp = 0
             const dname = data.duelName || (data.playerId === 1 ? '红方' : '蓝方')
             this.addLog('[DUEL] ' + dname + ' 倒下了！')
-            this.duelShake = Math.max(this.duelShake, 12)
+            this.duelShake = Math.max(this.duelShake, DUEL_SHAKE_ON_DEATH)
           }
         }
 
         // 决战时刻 & 绝地反击判定
         const hpRatio = data.maxHp > 0 ? data.hp / data.maxHp : 1
-        if (hpRatio < 0.25) {
+        if (hpRatio < DUEL_SLOW_MOTION_THRESHOLD) {
           anyLowHp = true
         }
-        // ⭐ 绝地反击：血量<30% 且未触发过，攻击力 +40%
-        if (hpRatio < 0.3 && !data.duelLastStand && data.duelDying === 0) {
+        // ⭐ 绝地反击：血量低于阈值 且未触发过，攻击力提升
+        if (hpRatio < DUEL_LAST_STAND_ATK_THRESHOLD && !data.duelLastStand && data.duelDying === 0) {
           data.duelLastStand = true
           const oldAtk = data.attack
-          data.attack = Math.round(data.attack * 1.4)
+          data.attack = Math.round(data.attack * DUEL_LAST_STAND_ATK_MULTIPLIER)
           const dname = data.duelName || (data.playerId === 1 ? '红方' : '蓝方')
           this.addLog('[DUEL] ' + dname + ' 绝地反击！攻击力 ' + oldAtk + ' → ' + data.attack)
-          this.duelShake = Math.max(this.duelShake, 6)
+          this.duelShake = Math.max(this.duelShake, DUEL_SHAKE_ON_LAST_STAND)
         }
       }
 
-      // 决战时刻：任一方血量<25%，物理引擎降速到 0.5 倍（慢动作）
+      // 决战时刻：任一方血量低于阈值，物理引擎降速（慢动作）
       if (anyLowHp && !this.duelClutch) {
         this.duelClutch = true
         if (this.engine && this.engine.timing) {
-          this.engine.timing.timeScale = 0.5
+          this.engine.timing.timeScale = DUEL_SLOW_MOTION_TIMESCALE
         }
         this.addLog('[DUEL] 决战时刻！时间减速')
       } else if (!anyLowHp && this.duelClutch) {
@@ -3904,7 +4822,7 @@ export default {
       // 震屏衰减
       if (this.duelShake > 0) {
         this.duelShake *= this.duelShakeDecay
-        if (this.duelShake < 0.3) this.duelShake = 0
+        if (this.duelShake < DUEL_SHAKE_THRESHOLD) this.duelShake = 0
       }
     },
 
@@ -3993,7 +4911,7 @@ export default {
           if (this.engine && this.runner) {
             this.rebuildArena()
           }
-        }, 200)
+        }, RESIZE_DEBOUNCE)
       })
 
       this._resizeObserver.observe(container)
@@ -4003,6 +4921,8 @@ export default {
     arenaConfig: {
       deep: true,
       handler(newCfg) {
+        // ⭐ 决斗模式期间不响应配置变更，避免重建干扰战斗
+        if (this.duelMode) return
         // 敌人类型/难度变更不需要重建物理场地，仅记录即可
         const physicsKeys = ['bgColor', 'bgPreset', 'gravityX', 'gravityY', 'friction', 'restitution', 'airFriction', 'arenaWidth', 'arenaHeight', 'obstacleCount', 'obstacleShape']
         const snap = JSON.stringify(physicsKeys.map(k => newCfg[k]))
@@ -4018,7 +4938,7 @@ export default {
         this._arenaRebuildTimer = setTimeout(() => {
           this.rebuildArena()
           this._arenaRebuildTimer = null
-        }, 300)
+        }, ARENA_REBUILD_DEBOUNCE)
       }
     }
   }
@@ -4227,5 +5147,30 @@ export default {
   font-size: 11px;
   color: #6a8a9a;
   letter-spacing: 1px;
+}
+
+/* ⭐ 音效开关按钮 */
+.sound-toggle {
+  background: transparent;
+  border: 1px solid rgba(0, 212, 170, 0.4);
+  border-radius: 4px;
+  color: #00d4aa;
+  font-size: 14px;
+  width: 28px;
+  height: 22px;
+  cursor: pointer;
+  margin-left: 8px;
+  padding: 0;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s;
+}
+
+.sound-toggle:hover {
+  background: rgba(0, 212, 170, 0.15);
+  border-color: #00d4aa;
+  transform: scale(1.1);
 }
 </style>

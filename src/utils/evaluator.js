@@ -2,15 +2,41 @@ import { STANDARD_ENEMIES, EVALUATION_CONFIG, getDebuffInfo } from './standardEn
 
 // ============================================================
 // 评测系统 v2.0 — 真实战斗模拟
-// 核心原理：
-//   1. 每个对手模拟 10 场独立战斗，每场 60 秒上限（600 帧，0.1s/帧）
-//   2. 模拟物理运动、墙壁反弹、圆形碰撞检测
-//   3. 5层伤害判定链：无敌→防御减免→暴击→标记加成→护盾吸收→反伤
-//   4. 状态效果：护盾/狂暴/防御/暴击率/减冷却/眩晕/恐惧/治疗等
-//   5. 事件触发：定时技能、击杀、受伤、低血量、附近敌人
-//   6. 召唤物与子弹计入输出
-//   7. 10场取平均胜率，5个敌人取总平均
 // ============================================================
+
+// 常量定义
+const ARENA_W = 500
+const ARENA_H = 400
+const FRAME_DT = 0.1
+const MAX_FRAMES = 600
+const COLLISION_COOLDOWN = 0.5
+const BOUNCE_FACTOR = 0.85
+const CRIT_MULTIPLIER = 1.8
+const MIN_SPEED_FACTOR = 0.3
+const MAX_SPEED_FACTOR = 1.2
+const SPEED_NORMALIZE = 6
+const CLOSE_RANGE = 80
+const ENERGY_DMG_DEALT_RATIO = 0.15
+const ENERGY_DMG_TAKEN_RATIO = 0.1
+const TIMEOUT_WIN_THRESHOLD = 0.1
+
+// 带时间的状态效果配置表（数据驱动，避免重复 if/time/value 逻辑）
+const TIMED_STATUS_EFFECTS = [
+  { timeKey: 'shieldTime',    valueKey: 'shield' },
+  { timeKey: 'defenseTime',   valueKey: 'defenseFactor' },
+  { timeKey: 'critRateTime',  valueKey: 'critRate' },
+  { timeKey: 'cdrTime',       valueKey: 'cdrFactor' },
+  { timeKey: 'berserkTime',   valueKey: 'berserkFactor', onExpire: u => { u.attack = u.baseAttack + u.attackBuff } },
+  { timeKey: 'attackBuffTime', valueKey: 'attackBuff', onExpire: u => { u.attack = u.baseAttack + (u.berserkFactor > 0 ? Math.round(u.baseAttack * u.berserkFactor) : 0) } },
+  { timeKey: 'reflectTime',   valueKey: 'reflect' },
+  { timeKey: 'freezeTime',    valueKey: 'freeze' },
+  { timeKey: 'markTime',      valueKey: 'mark' },
+]
+// 带持续效果的状态（每帧有额外操作）
+const PER_FRAME_STATUS_EFFECTS = [
+  { timeKey: 'regenTime',  valueKey: 'regen',  perFrame: (u, dt) => { u.hp = Math.min(u.maxHp, u.hp + u.regen * dt) } },
+  { timeKey: 'poisonTime', valueKey: 'poison', perFrame: (u, dt) => { u.hp -= u.poison * dt } },
+]
 
 export function evaluatePlayer(playerLogic, enemyId = null, onProgress = null) {
   const enemies = enemyId
@@ -56,7 +82,16 @@ export function evaluatePlayer(playerLogic, enemyId = null, onProgress = null) {
     })
   }
 
-  const avgWinRate = Math.round(results.reduce((sum, r) => sum + r.winRate, 0) / results.length)
+  // ⭐ 加权平均胜率：高难度敌人权重更大
+  const weights = EVALUATION_CONFIG.difficultyWeights || {}
+  let weightedSum = 0
+  let totalWeight = 0
+  for (const r of results) {
+    const weight = weights[r.enemyDifficulty] || 1
+    weightedSum += r.winRate * weight
+    totalWeight += weight
+  }
+  const avgWinRate = totalWeight > 0 ? Math.round(weightedSum / totalWeight) : 0
   const debuffInfo = getDebuffInfo(avgWinRate)
 
   return {
@@ -71,10 +106,22 @@ export function evaluatePlayer(playerLogic, enemyId = null, onProgress = null) {
 // ============================================================
 // 单场战斗模拟器
 // ============================================================
-const ARENA_W = 500
-const ARENA_H = 400
-const FRAME_DT = 0.1
-const MAX_FRAMES = 600
+
+// 统一死亡判定（返回 win/lose/draw/null）
+function checkBattleResult(player, enemy) {
+  const pAlive = player.hp > 0
+  const eAlive = enemy.hp > 0
+  if (pAlive && !eAlive) return 'win'
+  if (!pAlive && eAlive) return 'lose'
+  if (!pAlive && !eAlive) {
+    const pRatio = player.hp / player.maxHp
+    const eRatio = enemy.hp / enemy.maxHp
+    if (pRatio > eRatio) return 'win'
+    if (eRatio > pRatio) return 'lose'
+    return 'draw'
+  }
+  return null
+}
 
 // 创建战斗单位
 function createCombatant(logic, faction, x, y, radius) {
@@ -172,7 +219,7 @@ function updateCombatantAI(self, target) {
   if (self.speedBuffTime > 0) speedBuff = self.speedBuffFactor || 1
 
   let vx, vy
-  if (dist < 80) {
+  if (dist < CLOSE_RANGE) {
     // 近距离：加速冲撞
     const speed = Math.min(5 * speedBuff, baseSpeed * 1.8)
     const wobble = Math.sin(self.aiTimer * 0.1) * 0.15
@@ -226,21 +273,21 @@ function handleCombatCollision(a, b, t) {
   const dvy = a.vy - b.vy
   const dvDotN = dvx * nx + dvy * ny
   if (dvDotN > 0) {
-    const bounce = 0.85
+    const bounce = BOUNCE_FACTOR
     a.vx -= bounce * dvDotN * nx
     a.vy -= bounce * dvDotN * ny
     b.vx += bounce * dvDotN * nx
     b.vy += bounce * dvDotN * ny
   }
 
-  const cooldown = 0.5
+  const cooldown = COLLISION_COOLDOWN
   if (t - a.lastCollisionTime < cooldown) return null
   a.lastCollisionTime = t
   b.lastCollisionTime = t
 
   // 相对速度影响伤害（模拟 speedFactor）
   const relSpeed = Math.sqrt((a.vx - b.vx) ** 2 + (a.vy - b.vy) ** 2)
-  const speedFactor = Math.min(1.2, Math.max(0.3, relSpeed / 6))
+  const speedFactor = Math.min(MAX_SPEED_FACTOR, Math.max(MIN_SPEED_FACTOR, relSpeed / SPEED_NORMALIZE))
 
   const dmgA = Math.round(a.attack * speedFactor)
   const dmgB = Math.round(b.attack * speedFactor)
@@ -252,8 +299,8 @@ function handleCombatCollision(a, b, t) {
   a.hp -= dealtToA
 
   // 能量获取
-  a.energy = Math.min(a.maxEnergy, a.energy + Math.max(1, Math.round(dealtToB * 0.15)) + Math.max(1, Math.round(dealtToA * 0.1)))
-  b.energy = Math.min(b.maxEnergy, b.energy + Math.max(1, Math.round(dealtToA * 0.15)) + Math.max(1, Math.round(dealtToB * 0.1)))
+  a.energy = Math.min(a.maxEnergy, a.energy + Math.max(1, Math.round(dealtToB * ENERGY_DMG_DEALT_RATIO)) + Math.max(1, Math.round(dealtToA * ENERGY_DMG_TAKEN_RATIO)))
+  b.energy = Math.min(b.maxEnergy, b.energy + Math.max(1, Math.round(dealtToA * ENERGY_DMG_DEALT_RATIO)) + Math.max(1, Math.round(dealtToB * ENERGY_DMG_TAKEN_RATIO)))
 
   // 受伤事件触发
   if (dealtToA > 0) triggerOnDamageTaken(a, b)
@@ -285,7 +332,7 @@ function computeDamage(rawAmount, target, attacker, ...rest) {
   if (atk && atk.faction !== target.faction) {
     const isCrit = atk.nextCrit || (atk.critRate > 0 && Math.random() < atk.critRate)
     if (isCrit) {
-      amount = Math.round(amount * 1.8)
+      amount = Math.round(amount * CRIT_MULTIPLIER)
       if (atk.nextCrit) atk.nextCrit = false
     }
   }
@@ -317,62 +364,30 @@ function computeDamage(rawAmount, target, attacker, ...rest) {
   return actual
 }
 
-// 状态效果更新
+// 状态效果更新（数据驱动）
 function updateStatusEffects(unit, dt) {
+  // 简单倒计时状态（无关联值）
   if (unit.invincible > 0) unit.invincible = Math.max(0, unit.invincible - dt)
-  if (unit.shieldTime > 0) {
-    unit.shieldTime -= dt
-    if (unit.shieldTime <= 0) { unit.shield = 0 }
-  }
-  if (unit.defenseTime > 0) {
-    unit.defenseTime -= dt
-    if (unit.defenseTime <= 0) { unit.defenseFactor = 0 }
-  }
-  if (unit.critRateTime > 0) {
-    unit.critRateTime -= dt
-    if (unit.critRateTime <= 0) { unit.critRate = 0 }
-  }
-  if (unit.cdrTime > 0) {
-    unit.cdrTime -= dt
-    if (unit.cdrTime <= 0) { unit.cdrFactor = 0 }
-  }
   if (unit.stun > 0) unit.stun = Math.max(0, unit.stun - dt)
   if (unit.fear > 0) unit.fear = Math.max(0, unit.fear - dt)
-  if (unit.berserkTime > 0) {
-    unit.berserkTime -= dt
-    if (unit.berserkTime <= 0) {
-      unit.berserkFactor = 0
-      unit.attack = unit.baseAttack + unit.attackBuff
+  // 带持续效果的状态（每帧先执行 perFrame，再倒计时）
+  for (const { timeKey, valueKey, perFrame } of PER_FRAME_STATUS_EFFECTS) {
+    if (unit[timeKey] > 0) {
+      if (perFrame) perFrame(unit, dt)
+      unit[timeKey] -= dt
+      if (unit[timeKey] <= 0) { unit[timeKey] = 0; unit[valueKey] = 0 }
     }
   }
-  if (unit.attackBuffTime > 0) {
-    unit.attackBuffTime -= dt
-    if (unit.attackBuffTime <= 0) {
-      unit.attackBuff = 0
-      unit.attack = unit.baseAttack + (unit.berserkFactor > 0 ? Math.round(unit.baseAttack * unit.berserkFactor) : 0)
+  // 纯倒计时+到期归零的状态
+  for (const { timeKey, valueKey, onExpire } of TIMED_STATUS_EFFECTS) {
+    if (unit[timeKey] > 0) {
+      unit[timeKey] -= dt
+      if (unit[timeKey] <= 0) {
+        unit[timeKey] = 0
+        unit[valueKey] = 0
+        if (onExpire) onExpire(unit)
+      }
     }
-  }
-  if (unit.regenTime > 0) {
-    unit.regenTime -= dt
-    unit.hp = Math.min(unit.maxHp, unit.hp + unit.regen * dt)
-    if (unit.regenTime <= 0) { unit.regen = 0 }
-  }
-  if (unit.reflectTime > 0) {
-    unit.reflectTime -= dt
-    if (unit.reflectTime <= 0) { unit.reflect = 0 }
-  }
-  if (unit.poisonTime > 0) {
-    unit.poisonTime -= dt
-    unit.hp -= unit.poison * dt
-    if (unit.poisonTime <= 0) { unit.poison = 0 }
-  }
-  if (unit.freezeTime > 0) {
-    unit.freezeTime -= dt
-    if (unit.freezeTime <= 0) { unit.freeze = 0 }
-  }
-  if (unit.markTime > 0) {
-    unit.markTime -= dt
-    if (unit.markTime <= 0) { unit.mark = 0 }
   }
 }
 
@@ -511,7 +526,9 @@ function executeSkillActions(actions, self, target, projectiles) {
           attack: action.attack || 5,
           hp: action.hp || 30,
           life: 5,
-          owner: self.faction
+          owner: self.faction,
+          pierce: action.pierce || 0,
+          trajectory: action.trajectory || 'straight'
         })
         break
       }
@@ -766,29 +783,11 @@ function runBattleSimulation(playerLogic, enemyLogic, debug) {
             ' 玩家HP=' + Math.round(player.hp) + ' 敌人HP=' + Math.round(enemy.hp) +
             ' 玩家ATK=' + player.attack + ' 敌人ATK=' + enemy.attack)
         }
-        // 碰撞后立即检查死亡（攻击方先出手，防守方后死算攻击方赢）
-        if (enemy.hp <= 0 && player.hp > 0) {
-          if (debug) console.log('  结果: 玩家赢(碰撞击杀), 碰撞' + collisionCount + '次')
-          return 'win'
-        }
-        if (player.hp <= 0 && enemy.hp > 0) {
-          if (debug) console.log('  结果: 玩家输(碰撞击杀), 敌人剩' + Math.round(enemy.hp) + 'HP, 碰撞' + collisionCount + '次')
-          return 'lose'
-        }
-        // 双方同时死亡：按剩余血量判定，血量高的赢
-        if (player.hp <= 0 && enemy.hp <= 0) {
-          const playerRemain = player.hp / player.maxHp
-          const enemyRemain = enemy.hp / enemy.maxHp
-          if (playerRemain > enemyRemain) {
-            if (debug) console.log('  结果: 玩家赢(同归于尽,血量优势), 碰撞' + collisionCount + '次')
-            return 'win'
-          } else if (enemyRemain > playerRemain) {
-            if (debug) console.log('  结果: 玩家输(同归于尽,血量劣势), 碰撞' + collisionCount + '次')
-            return 'lose'
-          } else {
-            if (debug) console.log('  结果: 平局(同归于尽), 碰撞' + collisionCount + '次')
-            return 'draw'
-          }
+        // 碰撞后立即检查死亡
+        const collisionResult = checkBattleResult(player, enemy)
+        if (collisionResult) {
+          if (debug) console.log('  结果: ' + (collisionResult === 'win' ? '玩家赢' : collisionResult === 'lose' ? '玩家输' : '平局') + '(碰撞击杀), 碰撞' + collisionCount + '次')
+          return collisionResult
         }
       }
     }
@@ -816,27 +815,10 @@ function runBattleSimulation(playerLogic, enemyLogic, debug) {
     }
 
     // 毒/状态伤害死亡检查
-    if (enemy.hp <= 0 && player.hp > 0) {
-      if (debug) console.log('  结果: 玩家赢(状态伤害)')
-      return 'win'
-    }
-    if (player.hp <= 0 && enemy.hp > 0) {
-      if (debug) console.log('  结果: 玩家输(状态伤害)')
-      return 'lose'
-    }
-    if (player.hp <= 0 && enemy.hp <= 0) {
-      const playerRemain = player.hp / player.maxHp
-      const enemyRemain = enemy.hp / enemy.maxHp
-      if (playerRemain > enemyRemain) {
-        if (debug) console.log('  结果: 玩家赢(同归于尽,血量优势)')
-        return 'win'
-      } else if (enemyRemain > playerRemain) {
-        if (debug) console.log('  结果: 玩家输(同归于尽,血量劣势)')
-        return 'lose'
-      } else {
-        if (debug) console.log('  结果: 平局(同归于尽)')
-        return 'draw'
-      }
+    const statusResult = checkBattleResult(player, enemy)
+    if (statusResult) {
+      if (debug) console.log('  结果: ' + (statusResult === 'win' ? '玩家赢' : statusResult === 'lose' ? '玩家输' : '平局') + '(状态伤害)')
+      return statusResult
     }
 
     if (debug && frame % 20 === 0) {
@@ -852,8 +834,8 @@ function runBattleSimulation(playerLogic, enemyLogic, debug) {
   if (debug) console.log('  结果: 超时, 碰撞' + collisionCount + '次, 玩家剩' + Math.round(player.hp) + 'HP, 敌人剩' + Math.round(enemy.hp) + 'HP')
   const playerHpRatio = player.hp / player.maxHp
   const enemyHpRatio = enemy.hp / enemy.maxHp
-  if (playerHpRatio > enemyHpRatio + 0.1) return 'win'
-  if (enemyHpRatio > playerHpRatio + 0.1) return 'lose'
+  if (playerHpRatio > enemyHpRatio + TIMEOUT_WIN_THRESHOLD) return 'win'
+  if (enemyHpRatio > playerHpRatio + TIMEOUT_WIN_THRESHOLD) return 'lose'
   return 'draw'
 }
 

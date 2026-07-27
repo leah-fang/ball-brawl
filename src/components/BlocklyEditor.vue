@@ -191,72 +191,26 @@ export default {
   methods: {
     registerBlocks() {
       // ============================================================
-      // 1. 初始设置（红色 #E53935）
+      // 1. 初始设置（红色 #E53935）— 工厂函数生成
       // ============================================================
-
-      Blockly.Blocks['set_speed_x'] = {
-        init: function() {
-          this.appendDummyInput()
-            .appendField('初始速度 X')
-            .appendField(new Blockly.FieldNumber(3, -20, 20, 1), 'SPEED')
-          this.setPreviousStatement(true, null)
-          this.setNextStatement(true, null)
-          this.setStyle('setup_blocks')
-        }
-      }
-
-      Blockly.Blocks['set_speed_y'] = {
-        init: function() {
-          this.appendDummyInput()
-            .appendField('初始速度 Y')
-            .appendField(new Blockly.FieldNumber(-2, -20, 20, 1), 'SPEED')
-          this.setPreviousStatement(true, null)
-          this.setNextStatement(true, null)
-          this.setStyle('setup_blocks')
-        }
-      }
-
-      Blockly.Blocks['set_attack'] = {
-        init: function() {
-          this.appendDummyInput()
-            .appendField('初始攻击力')
-            .appendField(new Blockly.FieldNumber(10, 0, 50, 1), 'ATTACK')
-          this.setPreviousStatement(true, null)
-          this.setNextStatement(true, null)
-          this.setStyle('setup_blocks')
-        }
-      }
-
-      Blockly.Blocks['set_hp'] = {
-        init: function() {
-          this.appendDummyInput()
-            .appendField('初始血量')
-            .appendField(new Blockly.FieldNumber(100, 10, 500, 10), 'HP')
-          this.setPreviousStatement(true, null)
-          this.setNextStatement(true, null)
-          this.setStyle('setup_blocks')
-        }
-      }
-
-      Blockly.Blocks['set_bounce_angle'] = {
-        init: function() {
-          this.appendDummyInput()
-            .appendField('碰撞反弹角度')
-            .appendField(new Blockly.FieldNumber(0, -180, 180, 1), 'ANGLE')
-          this.setPreviousStatement(true, null)
-          this.setNextStatement(true, null)
-          this.setStyle('setup_blocks')
-        }
-      }
-
-      Blockly.Blocks['set_bounce_speed'] = {
-        init: function() {
-          this.appendDummyInput()
-            .appendField('反弹速度倍率')
-            .appendField(new Blockly.FieldNumber(0.8, 0.1, 2.0, 0.1), 'RATIO')
-          this.setPreviousStatement(true, null)
-          this.setNextStatement(true, null)
-          this.setStyle('setup_blocks')
+      const SETUP_BLOCKS = [
+        { name: 'set_speed_x',     label: '初始速度 X',    field: 'SPEED',  def: 3,    min: -20,  max: 20,   step: 1 },
+        { name: 'set_speed_y',     label: '初始速度 Y',    field: 'SPEED',  def: -2,   min: -20,  max: 20,   step: 1 },
+        { name: 'set_attack',      label: '初始攻击力',    field: 'ATTACK', def: 10,   min: 0,    max: 50,   step: 1 },
+        { name: 'set_hp',          label: '初始血量',      field: 'HP',     def: 100,  min: 10,   max: 500,  step: 10 },
+        { name: 'set_bounce_angle', label: '碰撞反弹角度', field: 'ANGLE', def: 0,   min: -180, max: 180,  step: 1 },
+        { name: 'set_bounce_speed', label: '反弹速度倍率', field: 'RATIO', def: 0.8, min: 0.1,  max: 2.0,  step: 0.1 },
+      ]
+      for (const b of SETUP_BLOCKS) {
+        Blockly.Blocks[b.name] = {
+          init: function() {
+            this.appendDummyInput()
+              .appendField(b.label)
+              .appendField(new Blockly.FieldNumber(b.def, b.min, b.max, b.step), b.field)
+            this.setPreviousStatement(true, null)
+            this.setNextStatement(true, null)
+            this.setStyle('setup_blocks')
+          }
         }
       }
 
@@ -362,6 +316,16 @@ export default {
           this.appendDummyInput()
             .appendField('血量')
             .appendField(new Blockly.FieldNumber(30, 5, 100, 5), 'BULLET_HP')
+          this.appendDummyInput()
+            .appendField('穿透次数')
+            .appendField(new Blockly.FieldNumber(0, 0, 10, 1), 'BULLET_PIERCE')
+          this.appendDummyInput()
+            .appendField('弹道类型')
+            .appendField(new Blockly.FieldDropdown([
+              ['直线', 'straight'],
+              ['追踪', 'homing'],
+              ['散射', 'spread']
+            ]), 'BULLET_TRAJECTORY')
           this.setPreviousStatement(true, null)
           this.setNextStatement(true, null)
           this.setStyle('summon_blocks')
@@ -1388,198 +1352,74 @@ export default {
       }
     },
 
-    // 获取动作积木的类型和参数
+    // 获取动作积木的类型和参数（配置表驱动，替代200+行switch-case）
     getActionData(block) {
       const type = block.type
       const data = { type }
-      
+
+      // 字段映射配置：{ dataKey: [blocklyField, defaultValue] }
+      const ACTION_FIELDS = {
+        heal:              { amount: ['AMOUNT', 20] },
+        buff_attack:       { amount: ['AMOUNT', 10], duration: ['DURATION', 3] },
+        buff_speed:        { percent: ['PERCENT', 50], duration: ['DURATION', 2] },
+        aoe_damage:        { damage: ['DAMAGE', 15], range: ['RANGE', 80] },
+        damage_target:     { damage: ['DAMAGE', 10] },
+        lifesteal:         { damage: ['DAMAGE', 10], percent: ['PERCENT', 50] },
+        poison:            { damage: ['DAMAGE', 5], duration: ['DURATION', 3] },
+        freeze:            { percent: ['PERCENT', 50], duration: ['DURATION', 2] },
+        true_damage:       { damage: ['DAMAGE', 15] },
+        shield:            { amount: ['AMOUNT', 30], duration: ['DURATION', 4] },
+        reflect_damage:    { percent: ['PERCENT', 40], duration: ['DURATION', 3] },
+        dash:              { percent: ['PERCENT', 150], duration: ['DURATION', 0.8] },
+        blink:             { distance: ['DISTANCE', 80] },
+        leave_trail:       { damage: ['DAMAGE', 8], duration: ['DURATION', 3], radius: ['RADIUS', 40] },
+        sticky_target:     { percent: ['PERCENT', 70], duration: ['DURATION', 2] },
+        knockback:         { force: ['FORCE', 15] },
+        pull_target:       { force: ['FORCE', 12] },
+        chain_bind:        { damage: ['DAMAGE', 5], duration: ['DURATION', 2.5], maxDist: ['MAX_DIST', 150] },
+        tornado:           { damage: ['DAMAGE', 10], duration: ['DURATION', 4], radius: ['RADIUS', 60] },
+        invincible:        { duration: ['DURATION', 2] },
+        berserk:           { atkPercent: ['ATK_PERCENT', 40], spdPercent: ['SPD_PERCENT', 25], duration: ['DURATION', 4] },
+        raise_defense:     { percent: ['PERCENT', 30], duration: ['DURATION', 4] },
+        regen:             { amount: ['AMOUNT', 5], duration: ['DURATION', 5] },
+        crit_rate:         { percent: ['PERCENT', 30], duration: ['DURATION', 5] },
+        cooldown_reduction:{ percent: ['PERCENT', 30], duration: ['DURATION', 5] },
+        stun_target:       { duration: ['DURATION', 1.5] },
+        fear_target:       { duration: ['DURATION', 2] },
+        mark_target:       { percent: ['PERCENT', 30], duration: ['DURATION', 3] },
+        gain_energy:       { amount: ['AMOUNT', 20] },
+        spend_energy:      { cost: ['COST', 30] },
+        execute_kill:      { threshold: ['THRESHOLD', 30] },
+        chain_lightning:   { damage: ['DAMAGE', 12], chains: ['CHAINS', 3], range: ['RANGE', 120] },
+        probability:       { prob: ['PROB', 50] },
+        repeat:            { count: ['COUNT', 3] },
+        shoot_bullet:      { speedX: ['BULLET_SPEED_X', 5], speedY: ['BULLET_SPEED_Y', 0], attack: ['BULLET_ATTACK', 5], hp: ['BULLET_HP', 30], pierce: ['BULLET_PIERCE', 0], trajectory: ['BULLET_TRAJECTORY', 'straight'] },
+        summon_turret:     { attack: ['ATTACK', 8], hp: ['HP', 30], range: ['RANGE', 120], duration: ['DURATION', 6] },
+        summon_warrior:    { attack: ['ATTACK', 10], hp: ['HP', 50], speed: ['SPEED', 2], duration: ['DURATION', 8] },
+        summon_follower:   { attack: ['ATTACK', 6], hp: ['HP', 25], followDist: ['FOLLOW_DIST', 40], duration: ['DURATION', 7] },
+        summon_chaser:     { attack: ['ATTACK', 12], hp: ['HP', 20], speed: ['SPEED', 4], duration: ['DURATION', 5] },
+        summon_trap:       { damage: ['DAMAGE', 25], triggerRange: ['TRIGGER_RANGE', 50], explosionRange: ['EXPLOSION_RANGE', 70], duration: ['DURATION', 10] },
+        summon_growing:    { baseAtk: ['BASE_ATK', 3], baseHp: ['BASE_HP', 15], growth: ['GROWTH', 2], duration: ['DURATION', 10] },
+        permanent_growth:  { atkGain: ['ATK_GAIN', 3], hpGain: ['HP_GAIN', 10] },
+        random_int:        { min: ['MIN', 1], max: ['MAX', 10] },
+        random_float:      { min: ['MIN', 0], max: ['MAX', 1] },
+      }
+
+      const fields = ACTION_FIELDS[type]
+      if (fields) {
+        for (const [key, [field, def]] of Object.entries(fields)) {
+          data[key] = this.getBlockValueFromBlock(block, field, def)
+        }
+      }
+
+      // 特殊处理：非数值字段
       switch(type) {
-        case 'heal':
-          data.amount = this.getBlockValueFromBlock(block, 'AMOUNT', 20)
-          break
-        case 'buff_attack':
-          data.amount = this.getBlockValueFromBlock(block, 'AMOUNT', 10)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 3)
-          break
-        case 'buff_speed':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 50)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 2)
-          break
-        case 'aoe_damage':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 15)
-          data.range = this.getBlockValueFromBlock(block, 'RANGE', 80)
-          break
-        case 'damage_target':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 10)
-          break
-        case 'lifesteal':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 10)
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 50)
-          break
-        case 'poison':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 5)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 3)
-          break
-        case 'freeze':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 50)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 2)
-          break
-        case 'true_damage':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 15)
-          break
-        case 'shield':
-          data.amount = this.getBlockValueFromBlock(block, 'AMOUNT', 30)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 4)
-          break
-        case 'reflect_damage':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 40)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 3)
-          break
-        case 'dash':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 150)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 0.8)
-          break
-        case 'blink':
-          data.distance = this.getBlockValueFromBlock(block, 'DISTANCE', 80)
-          break
-        case 'leave_trail':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 8)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 3)
-          data.radius = this.getBlockValueFromBlock(block, 'RADIUS', 40)
-          break
-        case 'sticky_target':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 70)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 2)
-          break
-        case 'knockback':
-          data.force = this.getBlockValueFromBlock(block, 'FORCE', 15)
-          break
-        case 'pull_target':
-          data.force = this.getBlockValueFromBlock(block, 'FORCE', 12)
-          break
-        case 'chain_bind':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 5)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 2.5)
-          data.maxDist = this.getBlockValueFromBlock(block, 'MAX_DIST', 150)
-          break
-        case 'tornado':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 10)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 4)
-          data.radius = this.getBlockValueFromBlock(block, 'RADIUS', 60)
-          break
-        case 'invincible':
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 2)
-          break
-        case 'berserk':
-          data.atkPercent = this.getBlockValueFromBlock(block, 'ATK_PERCENT', 40)
-          data.spdPercent = this.getBlockValueFromBlock(block, 'SPD_PERCENT', 25)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 4)
-          break
-        case 'raise_defense':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 30)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 4)
-          break
-        case 'regen':
-          data.amount = this.getBlockValueFromBlock(block, 'AMOUNT', 5)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 5)
-          break
-        case 'crit_rate':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 30)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 5)
-          break
         case 'guaranteed_crit':
-          break
-        case 'cooldown_reduction':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 30)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 5)
-          break
-        case 'stun_target':
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 1.5)
-          break
-        case 'fear_target':
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 2)
-          break
-        case 'path_cruise':
-          data.pattern = this.getBlockValueFromBlock(block, 'PATTERN', 'circle')
-          data.amplitude = this.getBlockValueFromBlock(block, 'AMPLITUDE', 80)
-          data.speed = this.getBlockValueFromBlock(block, 'SPEED', 2)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 5)
-          break
-        case 'summon_turret':
-          data.attack = this.getBlockValueFromBlock(block, 'ATTACK', 8)
-          data.hp = this.getBlockValueFromBlock(block, 'HP', 30)
-          data.range = this.getBlockValueFromBlock(block, 'RANGE', 120)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 6)
-          break
-        case 'summon_warrior':
-          data.attack = this.getBlockValueFromBlock(block, 'ATTACK', 10)
-          data.hp = this.getBlockValueFromBlock(block, 'HP', 50)
-          data.speed = this.getBlockValueFromBlock(block, 'SPEED', 2)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 8)
-          break
-        case 'summon_follower':
-          data.attack = this.getBlockValueFromBlock(block, 'ATTACK', 6)
-          data.hp = this.getBlockValueFromBlock(block, 'HP', 25)
-          data.followDist = this.getBlockValueFromBlock(block, 'FOLLOW_DIST', 40)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 7)
-          break
-        case 'summon_chaser':
-          data.attack = this.getBlockValueFromBlock(block, 'ATTACK', 12)
-          data.hp = this.getBlockValueFromBlock(block, 'HP', 20)
-          data.speed = this.getBlockValueFromBlock(block, 'SPEED', 4)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 5)
-          break
-        case 'summon_trap':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 25)
-          data.triggerRange = this.getBlockValueFromBlock(block, 'TRIGGER_RANGE', 50)
-          data.explosionRange = this.getBlockValueFromBlock(block, 'EXPLOSION_RANGE', 70)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 10)
-          break
-        case 'summon_growing':
-          data.baseAtk = this.getBlockValueFromBlock(block, 'BASE_ATK', 3)
-          data.baseHp = this.getBlockValueFromBlock(block, 'BASE_HP', 15)
-          data.growth = this.getBlockValueFromBlock(block, 'GROWTH', 2)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 10)
-          break
-        case 'gain_energy':
-          data.amount = this.getBlockValueFromBlock(block, 'AMOUNT', 20)
-          break
         case 'reset_skills':
-          break
-        case 'permanent_growth':
-          data.atkGain = this.getBlockValueFromBlock(block, 'ATK_GAIN', 3)
-          data.hpGain = this.getBlockValueFromBlock(block, 'HP_GAIN', 10)
           break
         case 'gain_resource':
           try { data.name = block.getFieldValue('NAME') || '金币' } catch(e) { data.name = '金币' }
           data.amount = this.getBlockValueFromBlock(block, 'AMOUNT', 10)
-          break
-        case 'spend_energy':
-          data.cost = this.getBlockValueFromBlock(block, 'COST', 30)
-          break
-        case 'execute_kill':
-          data.threshold = this.getBlockValueFromBlock(block, 'THRESHOLD', 30)
-          break
-        case 'chain_lightning':
-          data.damage = this.getBlockValueFromBlock(block, 'DAMAGE', 12)
-          data.chains = this.getBlockValueFromBlock(block, 'CHAINS', 3)
-          data.range = this.getBlockValueFromBlock(block, 'RANGE', 120)
-          break
-        case 'mark_target':
-          data.percent = this.getBlockValueFromBlock(block, 'PERCENT', 30)
-          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 3)
-          break
-        case 'probability':
-          data.prob = this.getBlockValueFromBlock(block, 'PROB', 50)
-          break
-        case 'repeat':
-          data.count = this.getBlockValueFromBlock(block, 'COUNT', 3)
-          break
-        case 'shoot_bullet':
-          data.speedX = this.getBlockValueFromBlock(block, 'BULLET_SPEED_X', 5)
-          data.speedY = this.getBlockValueFromBlock(block, 'BULLET_SPEED_Y', 0)
-          data.attack = this.getBlockValueFromBlock(block, 'BULLET_ATTACK', 5)
-          data.hp = this.getBlockValueFromBlock(block, 'BULLET_HP', 30)
           break
         case 'set_variable':
           data.varName = block.getFieldValue('VAR_NAME')
@@ -1589,21 +1429,19 @@ export default {
           data.varName = block.getFieldValue('VAR_NAME')
           data.delta = this.getBlockValueFromBlock(block, 'DELTA', 1)
           break
-        case 'random_int':
-          data.min = this.getBlockValueFromBlock(block, 'MIN', 1)
-          data.max = this.getBlockValueFromBlock(block, 'MAX', 10)
-          break
-        case 'random_float':
-          data.min = this.getBlockValueFromBlock(block, 'MIN', 0)
-          data.max = this.getBlockValueFromBlock(block, 'MAX', 1)
-          break
         case 'use_random_as_value':
           data.target = block.getFieldValue('TARGET')
           data.min = this.getBlockValueFromBlock(block, 'MIN', 5)
           data.max = this.getBlockValueFromBlock(block, 'MAX', 20)
           break
+        case 'path_cruise':
+          data.pattern = block.getFieldValue('PATTERN') || 'circle'
+          data.amplitude = this.getBlockValueFromBlock(block, 'AMPLITUDE', 80)
+          data.speed = this.getBlockValueFromBlock(block, 'SPEED', 2)
+          data.duration = this.getBlockValueFromBlock(block, 'DURATION', 5)
+          break
       }
-      
+
       return data
     },
 
@@ -2093,6 +1931,8 @@ export default {
             block.setFieldValue(action.speedY || 0, 'SPEEDY')
             block.setFieldValue(action.attack || 5, 'ATTACK')
             block.setFieldValue(action.hp || 30, 'HP')
+            block.setFieldValue(action.pierce || 0, 'BULLET_PIERCE')
+            block.setFieldValue(action.trajectory || 'straight', 'BULLET_TRAJECTORY')
             break
           case 'poison':
             block.setFieldValue(action.damage || 5, 'DAMAGE')

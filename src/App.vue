@@ -1745,7 +1745,7 @@ html, body, #app {
 /* 小屏幕：三栏改为单栏堆叠 */
 @media (max-width: 1100px) {
   .ark-main { flex-direction: column; }
-  .panel-left, .panel-right { flex: none; min-height: 300px; }
+  .panel-left, .panel-right, .panel-center { flex: none; min-height: 300px; }
 }
 
 /* 极小屏幕：进一步压缩 */
@@ -1753,7 +1753,7 @@ html, body, #app {
   .ark-header { padding: 8px 12px; }
   .logo-text { font-size: 16px; letter-spacing: 2px; }
   .ark-main { padding: 8px; gap: 8px; }
-  .panel-left, .panel-right { flex: none; min-height: 250px; }
+  .panel-left, .panel-right, .panel-center { flex: none; min-height: 250px; }
 }
 
 /* ========== 存档管理弹窗 ========== */

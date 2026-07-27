@@ -201,7 +201,16 @@ export const EVALUATION_CONFIG = {
   simulationSpeed: 30,
   matchDuration: 10,
   playerStartHp: 100,
-  enemyStartHp: 100
+  enemyStartHp: 100,
+  // ⭐ 难度权重：高星级敌人对最终评分影响更大
+  difficultyWeights: {
+    '★': 1,
+    '★★': 1.5,
+    '★★★': 2,
+    '★★★★': 2.5,
+    '★★★★★': 3,
+    '★★★★★★': 3.5
+  }
 }
 
 export const DEBUFF_TABLE = [
